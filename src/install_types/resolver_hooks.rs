@@ -903,6 +903,8 @@ impl Architecture {
     pub const CURRENT: Self = Self(Self::ARM64);
     #[cfg(target_arch = "x86_64")]
     pub const CURRENT: Self = Self(Self::X64);
+    #[cfg(target_arch = "powerpc64")]
+    pub const CURRENT: Self = Self(Self::PPC64);
 
     #[inline]
     pub fn is_match(self, target: Self) -> bool {

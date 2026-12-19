@@ -44,7 +44,22 @@ bitflags::bitflags! {
     }
 }
 
-#[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+#[cfg(target_arch = "powerpc64")]
+bitflags::bitflags! {
+    #[repr(transparent)]
+    #[derive(Copy, Clone)]
+    pub struct Flags: u8 {
+        const NONE    = 1 << 0;
+        const ALTIVEC = 1 << 1;
+        const VSX     = 1 << 2;
+        const ARCH207 = 1 << 3;
+        const ARCH300 = 1 << 4;
+        const ARCH31  = 1 << 5;
+        // bits 6..=7 = padding
+    }
+}
+
+#[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64", target_arch = "powerpc64")))]
 compile_error!("CPUFeatures: unsupported target architecture");
 
 // Per-arch const table of flag names, skipping "none" and padding bits.
@@ -65,6 +80,15 @@ const NAMED_FLAGS: &[(&str, Flags)] = &[
     ("crc32", Flags::CRC32),
     ("atomics", Flags::ATOMICS),
     ("sve", Flags::SVE),
+];
+
+#[cfg(target_arch = "powerpc64")]
+const NAMED_FLAGS: &[(&str, Flags)] = &[
+    ("altivec", Flags::ALTIVEC),
+    ("vsx", Flags::VSX),
+    ("arch_2_07", Flags::ARCH207),
+    ("arch_3_00", Flags::ARCH300),
+    ("arch_3_1", Flags::ARCH31),
 ];
 
 impl fmt::Display for CPUFeatures {

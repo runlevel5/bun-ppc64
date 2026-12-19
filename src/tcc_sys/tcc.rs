@@ -11,7 +11,8 @@ pub use State as TCCState;
 type TCCErrorFunc = extern "C" fn(messages: &ErrorMessages, msg: CStrRef<'_>);
 
 // `libtcc.a` is only built where `cfg.tinycc` is true (`scripts/build/config.ts`):
-// not Android, not FreeBSD (the vendored fork doesn't support those targets).
+// not Android, not FreeBSD (the vendored fork doesn't support those targets), not
+// powerpc64 (TinyCC has no PowerPC backend).
 // On those platforms these `extern "C"` decls would be undefined at link:
 // `bun_runtime::ffi::ffi_body::{Source::add,
 // CompileC::compile}` are reachable from `extern "C"` JS bindings and the
@@ -29,12 +30,12 @@ macro_rules! tcc_externs {
         mod raw {
             use super::*;
 
-            #[cfg(not(any(target_os = "android", target_os = "freebsd")))]
+            #[cfg(not(any(target_os = "android", target_os = "freebsd", target_arch = "powerpc64")))]
             unsafe extern "C" {
                 $($(#[$attr])* pub(super) fn $name($($arg: $ty),*) $(-> $ret)?;)*
             }
             $(
-                #[cfg(any(target_os = "android", target_os = "freebsd"))]
+                #[cfg(any(target_os = "android", target_os = "freebsd", target_arch = "powerpc64"))]
                 #[allow(unused_variables, clippy::missing_safety_doc)]
                 pub(super) unsafe extern "C" fn $name($($arg: $ty),*) $(-> $ret)? {
                     unreachable!(concat!(

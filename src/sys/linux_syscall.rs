@@ -46,7 +46,7 @@ fn errno() -> i32 {
 }
 
 #[inline(always)]
-#[cfg(all(target_os = "linux", not(miri)))]
+#[cfg(all(target_os = "linux", not(any(miri, bun_no_asm))))]
 fn fd_register(fd: i32) -> usize {
     debug_assert!(fd >= 0 || fd == libc::AT_FDCWD, "invalid fd {fd}");
     fd as u32 as usize
@@ -54,7 +54,7 @@ fn fd_register(fd: i32) -> usize {
 
 /// For a syscall without a path. `-errno` on failure.
 #[inline(always)]
-#[cfg(all(target_os = "linux", not(miri)))]
+#[cfg(all(target_os = "linux", not(any(miri, bun_no_asm))))]
 unsafe fn syscall(number: libc::c_long, fd: i32, [b, c, d]: [usize; 3]) -> isize {
     let result;
     let a = fd_register(fd);
@@ -78,7 +78,7 @@ unsafe fn syscall(number: libc::c_long, fd: i32, [b, c, d]: [usize; 3]) -> isize
 
 /// [`syscall`] with a path. Gives up the registers that the kernel keeps: PRoot (Termux) leaves them changed.
 #[inline(always)]
-#[cfg(all(target_os = "linux", not(miri)))]
+#[cfg(all(target_os = "linux", not(any(miri, bun_no_asm))))]
 unsafe fn syscall_at(number: libc::c_long, dir: Fd, path: &ZStr, [c, d]: [usize; 2]) -> isize {
     let result;
     let dir = fd_register(dir.native());
@@ -106,7 +106,7 @@ unsafe fn syscall_at(number: libc::c_long, dir: Fd, path: &ZStr, [c, d]: [usize;
 macro_rules! raw_or_libc {
     ($raw:expr, $libc:expr $(,)?) => {
         cfg_select! {
-            all(target_os = "linux", not(miri)) => $raw,
+            all(target_os = "linux", not(any(miri, bun_no_asm))) => $raw,
             _ => match $libc as isize {
                 -1 => -(errno() as isize),
                 result => result,
@@ -314,6 +314,7 @@ const _: () = assert!(
         == cfg_select! {
             target_arch = "x86_64" => 144,
             target_arch = "aarch64" => 128,
+            target_arch = "powerpc64" => 144,
         }
 );
 
@@ -379,7 +380,11 @@ pub(crate) fn faccessat(dir: Fd, path: &ZStr, mode: i32) -> Result<(), i32> {
     retry(|| unsafe {
         raw_or_libc!(
             syscall_at(libc::SYS_faccessat, dir, path, [mode as u32 as usize, 0]),
-            libc::faccessat(dir.native(), c_path(path), mode, 0),
+            cfg_select! {
+                // No raw syscall here, and glibc underneath: the flag-less syscall through `syscall()`.
+                bun_no_asm => libc::syscall(libc::SYS_faccessat, dir.native(), c_path(path), mode),
+                _ => libc::faccessat(dir.native(), c_path(path), mode, 0),
+            },
         )
     })
     .map(drop)

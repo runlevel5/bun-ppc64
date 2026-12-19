@@ -1,6 +1,6 @@
 //! For `bun_zstd_decoder`, which is linked without the C++ objects too.
 
-#[cfg(not(miri))]
+#[cfg(not(any(miri, bun_no_asm)))]
 macro_rules! lines {
     ($($line:expr),* $(,)?) => { concat!($($line, "\n"),*) };
 }

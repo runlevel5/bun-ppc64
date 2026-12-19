@@ -443,6 +443,7 @@ impl CompileTarget {
         let arch: &'static [u8] = match self.arch {
             Architecture::X64 => b"\"x64\"",
             Architecture::Arm64 => b"\"arm64\"",
+            Architecture::Ppc64 => b"\"ppc64\"",
             Architecture::Wasm => b"\"wasm\"",
         };
         const VERSION: &[u8] =

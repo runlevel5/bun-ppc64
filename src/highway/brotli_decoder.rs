@@ -19,7 +19,7 @@ const MIN_ROOM: usize = 6;
 pub fn extend_unzeroed(bytes: &mut Vec<u8>, len: usize) {
     let len = len.clamp(bytes.len(), bytes.capacity());
     cfg_select! {
-        miri => bytes.resize(len, 0),
+        any(miri, bun_no_asm) => bytes.resize(len, 0),
         // SAFETY: within the capacity, which the assembly stands for writing to.
         _ => unsafe {
             core::arch::asm!("/* {} */", in(reg) bytes.as_mut_ptr(), options(nostack, preserves_flags));
@@ -62,7 +62,7 @@ impl Frame {
         let (pointer, code);
         cfg_select! {
             // SAFETY: only reads registers.
-            all(target_arch = "x86_64", not(miri)) => unsafe {
+            all(target_arch = "x86_64", not(any(miri, bun_no_asm))) => unsafe {
                 core::arch::asm!(
                     "mov {}, rbp", "lea {}, [rip]", out(reg) pointer, out(reg) code,
                     options(nomem, nostack, preserves_flags),
@@ -625,7 +625,7 @@ impl SymbolLists {
     /// There is a word of input. No sum is full: until then, `next` is in the alphabet and each list has room for a short run.
     #[inline(always)]
     unsafe fn read_short_runs(&mut self, input: &mut Input<'_>) -> (usize, u32) {
-        #[cfg(all(target_arch = "x86_64", not(miri)))]
+        #[cfg(all(target_arch = "x86_64", not(any(miri, bun_no_asm))))]
         if Machine::is_available() {
             let last = input.bytes.len() - WORD;
             let start = input.bytes.as_ptr();
@@ -901,7 +901,7 @@ impl<'a> Machine<'a> {
     #[inline(always)]
     pub fn is_available() -> bool {
         cfg_select! {
-            miri => false,
+            any(miri, bun_no_asm) => false,
             target_arch = "x86_64" => {
                 is_x86_feature_detected!("avx2")
                     && is_x86_feature_detected!("bmi1")
@@ -1187,7 +1187,7 @@ const HANDLERS: [u16; 14] = {
     starts
 };
 
-#[cfg(not(miri))]
+#[cfg(not(any(miri, bun_no_asm)))]
 macro_rules! enter {
     ($asm:ident, $file:literal, $own_macros:literal, $bias:expr, [$($field:ident)*], $($operands:tt)*) => {
         core::arch::$asm!(
@@ -1218,7 +1218,7 @@ macro_rules! enter {
 }
 
 /// Naked to tell Windows how to unwind without `rbp`. In this ABI, no vector register is kept.
-#[cfg(all(target_arch = "x86_64", not(miri)))]
+#[cfg(all(target_arch = "x86_64", not(any(miri, bun_no_asm))))]
 #[unsafe(naked)]
 #[allow(improper_ctypes_definitions)]
 #[rustc_align(64)]
@@ -1242,7 +1242,7 @@ unsafe extern "sysv64" fn enter(machine: &mut Machine<'_>) -> u32 {
 }
 
 /// Not inlined, and so its labels exist once.
-#[cfg(all(target_arch = "aarch64", not(miri)))]
+#[cfg(all(target_arch = "aarch64", not(any(miri, bun_no_asm))))]
 #[allow(named_asm_labels)]
 #[inline(never)]
 #[rustc_align(64)]
@@ -1278,7 +1278,7 @@ unsafe fn enter(machine: &mut Machine<'_>) -> u32 {
     exit
 }
 
-#[cfg(miri)]
+#[cfg(any(miri, bun_no_asm))]
 unsafe fn enter(_: &mut Machine<'_>) -> u32 {
     1
 }

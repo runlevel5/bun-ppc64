@@ -1888,6 +1888,8 @@ pub fn teb() -> *mut TEB {
         core::arch::asm!("mov {}, x18", out(reg) p, options(nostack, pure, readonly));
         p
     }
+    #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+    unreachable!("Windows runs on x64 and ARM64")
 }
 
 /// Reads the PEB pointer — `gs:[0x60]` (x64) / `TEB+0x60` (ARM64).
@@ -1916,6 +1918,8 @@ pub fn peb() -> *const PEB {
             .cast::<core::ffi::c_void>()
             .cast::<*const PEB>()
     }
+    #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+    unreachable!("Windows runs on x64 and ARM64")
 }
 
 // ── Console ctrl-handler dwCtrlType values (`wincon.h`) ───────────────────

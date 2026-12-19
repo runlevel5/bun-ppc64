@@ -110,7 +110,7 @@ fn crc32_without_kernel(state: u32, bytes: &[u8]) -> u32 {
 /// From what the kernel returned.
 #[inline(always)]
 fn finish_crc32(state: u64, crc: u32, bytes: &[u8]) -> u32 {
-    if cfg!(target_arch = "x86_64") && state > u64::from(u32::MAX) {
+    if cfg!(any(target_arch = "x86_64", target_arch = "powerpc64")) && state > u64::from(u32::MAX) {
         return !crc32_without_kernel(!crc, bytes);
     }
     !(state as u32)
@@ -119,7 +119,8 @@ fn finish_crc32(state: u64, crc: u32, bytes: &[u8]) -> u32 {
 /// It needs 4 bytes on x64, and is slower than a table for as many.
 #[inline(always)]
 fn is_too_short_for_crc32_kernel(bytes: &[u8]) -> bool {
-    cfg!(miri) || (cfg!(target_arch = "x86_64") && bytes.len() <= 4)
+    // PPC64 takes the kernel of x64 (no CRC instruction), which needs 4 bytes too.
+    cfg!(miri) || (cfg!(any(target_arch = "x86_64", target_arch = "powerpc64")) && bytes.len() <= 4)
 }
 
 /// Continues the CRC-32 of gzip and PNG, which is 0 for no bytes.

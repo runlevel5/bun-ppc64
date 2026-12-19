@@ -62,6 +62,14 @@ unsafe fn system_call(number: libc::c_long, [a, b, c, d]: [usize; 4]) -> isize {
         core::arch::asm!(
             "svc 0", in("x8") number, inlateout("x0") a => result, in("x1") b, in("x2") c, in("x3") d, options(nostack),
         );
+        // Inline assembly for PowerPC is not stable: through the C library, with its
+        // failures turned back into the kernel's -errno, and errno as it was.
+        #[cfg(target_arch = "powerpc64")]
+        {
+            let _errno = keep_errno();
+            let returned = libc::syscall(number, a, b, c, d);
+            result = if returned == -1 { -(errno().get() as isize) } else { returned as isize };
+        }
     }
     result
 }
@@ -84,6 +92,12 @@ unsafe fn open_directly(path: *const c_char, flags: c_int, mode: usize) -> c_int
             "svc 0", inlateout("x8") libc::SYS_openat => _, inlateout("x0") dir => result, inlateout("x1") path => _,
             inlateout("x2") flags => _, inlateout("x3") mode => _, lateout("x4") _, lateout("x5") _, options(nostack),
         );
+        #[cfg(target_arch = "powerpc64")]
+        {
+            let _errno = keep_errno();
+            let returned = libc::syscall(libc::SYS_openat, dir, path, flags, mode);
+            result = if returned == -1 { -(errno().get() as isize) } else { returned as isize };
+        }
     }
     result as c_int
 }
@@ -902,7 +916,14 @@ impl Drop for File {
     }
 }
 
+/// ELFv2 code keeps a back chain, not frame records: no backtrace there.
+#[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+pub(crate) fn backtrace(_frames: &mut [usize]) -> usize {
+    0
+}
+
 /// Follows the frame pointers: a release build has no unwind tables.
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
 #[inline(never)]
 pub(crate) fn backtrace(frames: &mut [usize]) -> usize {
     let _errno = keep_errno();

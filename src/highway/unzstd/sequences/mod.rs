@@ -2,11 +2,11 @@
 
 mod tables;
 cfg_select! {
-    all(target_arch = "x86_64", not(miri)) => {
+    all(target_arch = "x86_64", not(any(miri, bun_no_asm))) => {
         #[path = "x86_64.rs"]
         mod kernel;
     }
-    all(target_arch = "aarch64", not(miri)) => {
+    all(target_arch = "aarch64", not(any(miri, bun_no_asm))) => {
         #[path = "aarch64.rs"]
         mod kernel;
     }
@@ -103,7 +103,7 @@ struct Buffers<'a> {
 }
 
 /// The part of what is detached to which groups can refer without a closer look.
-#[cfg(not(miri))]
+#[cfg(not(any(miri, bun_no_asm)))]
 #[repr(C)]
 struct Reach {
     detached_len: i32,
@@ -111,7 +111,7 @@ struct Reach {
     gap: i32,
 }
 
-#[cfg(not(miri))]
+#[cfg(not(any(miri, bun_no_asm)))]
 impl Reach {
     #[inline(always)]
     fn new(buffers: &Buffers<'_>) -> Self {
@@ -224,7 +224,7 @@ fn resolve(repeats: &mut [u32; GROUP], value: u32, literal_len: u32) -> u32 {
 }
 
 /// By what four sequences repeat: their offsets and the next to repeat, as indices into four new ones and the last.
-#[cfg(not(miri))]
+#[cfg(not(any(miri, bun_no_asm)))]
 static ORDERS: [[u8; GROUP]; 256] = {
     let (mut orders, mut index) = ([[0; GROUP]; _], 0);
     while index < orders.len() {
@@ -247,7 +247,7 @@ static ORDERS: [[u8; GROUP]; 256] = {
 };
 
 /// By their length.
-#[cfg(not(miri))]
+#[cfg(not(any(miri, bun_no_asm)))]
 #[repr(C)]
 struct Periods {
     /// To fill a chunk.
@@ -256,7 +256,7 @@ struct Periods {
     strides: [u8; 16],
 }
 
-#[cfg(not(miri))]
+#[cfg(not(any(miri, bun_no_asm)))]
 impl Periods {
     const ALL: Self = {
         let (mut shuffles, mut strides, mut len) = ([[0; _]; _], [0; _], 1);
@@ -324,7 +324,7 @@ impl Group {
     }
 
     /// The second stage, for a group that starts at `position`. The compiler vectorizes every other loop.
-    #[cfg(any(target_arch = "x86_64", miri))]
+    #[cfg(any(target_arch = "x86_64", any(miri, bun_no_asm)))]
     #[inline(always)]
     fn prepare(&mut self, repeats: &mut [u32; GROUP], position: usize, span: i32) {
         let [mut uppers, mut bits, mut literal_lens, mut match_lens] = [[0; GROUP]; _];
@@ -413,7 +413,7 @@ impl Group {
                 .wrapping_offset(self.sources[index] as isize)
                 .cast_const();
             // Only kernels make it leave the tape.
-            if !cfg!(miri) {
+            if !cfg!(any(miri, bun_no_asm)) {
                 from = core::ptr::with_exposed_provenance(from.addr());
             }
             let to = out.add(match_start as usize);
@@ -760,14 +760,14 @@ impl<'a> Sequences<'a> {
             self.groups.iter_mut().for_each(Group::distrust_sources);
         }
         cfg_select! {
-            miri => self.run_portably(&buffers),
+            any(miri, bun_no_asm) => self.run_portably(&buffers),
             _ => kernel::run(self, &buffers),
         };
         // SAFETY: the sequences have written all up to there, from what is initialized.
         unsafe { tape.extend_to(self.positions().1) };
     }
 
-    #[cfg(any(target_arch = "x86_64", miri))]
+    #[cfg(any(target_arch = "x86_64", any(miri, bun_no_asm)))]
     #[inline(always)]
     fn run_portably(&mut self, buffers: &Buffers<'_>) {
         self.run_with(
@@ -780,7 +780,7 @@ impl<'a> Sequences<'a> {
     }
 
     /// With a kernel that stopped `at` addresses in a group, the literals and the output, where that group starts.
-    #[cfg(not(miri))]
+    #[cfg(not(any(miri, bun_no_asm)))]
     #[inline(always)]
     fn catch_up(
         &mut self,
@@ -924,7 +924,7 @@ impl<'a> Sequences<'a> {
         self.is_prepared = true;
     }
 
-    #[cfg(any(target_arch = "x86_64", miri))]
+    #[cfg(any(target_arch = "x86_64", any(miri, bun_no_asm)))]
     #[inline(always)]
     fn prepare(&mut self) {
         let (position, span) = (self.waiting_position(), self.span());
@@ -962,7 +962,7 @@ impl<'a> Sequences<'a> {
     }
 
     /// All stages at once.
-    #[cfg(any(target_arch = "x86_64", miri))]
+    #[cfg(any(target_arch = "x86_64", any(miri, bun_no_asm)))]
     #[inline(always)]
     fn overlap(&mut self, buffers: &Buffers<'_>, finder: &mut Finder) {
         let (first_rows, is_wide, is_far) =

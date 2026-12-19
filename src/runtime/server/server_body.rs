@@ -135,6 +135,7 @@ pub(crate) mod BunInfo {
         match arch {
             Architecture::X64 => b"x64",
             Architecture::Arm64 => b"arm",
+            Architecture::Ppc64 => b"ppc64",
             Architecture::Wasm => b"wasm",
         }
     }

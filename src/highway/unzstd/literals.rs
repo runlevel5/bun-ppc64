@@ -52,12 +52,12 @@ pub struct HuffmanTable {
 
 const _: () = assert!(core::mem::offset_of!(HuffmanTable, fillers) % 16 == 0);
 
-#[cfg(not(miri))]
+#[cfg(not(any(miri, bun_no_asm)))]
 #[repr(C, align(64))]
 struct Kept([[u8; 16]; 256 + 1]);
 
 /// By which pairs have a filler: where the other bytes are. At last, what each pair adds to the index and the count.
-#[cfg(not(miri))]
+#[cfg(not(any(miri, bun_no_asm)))]
 static KEPT: Kept = {
     let (mut kept, mut mask) = ([[0; _]; _], 0);
     while mask < 256 {
@@ -84,7 +84,7 @@ unsafe fn load(src: &[u8], head: u64, lowest: isize) -> u64 {
     u64::from_le_bytes(unsafe { *src.as_ptr().offset(lowest >> 3).cast() }) << (!lowest & 7) | 1
 }
 
-#[cfg(all(target_arch = "x86_64", not(miri)))]
+#[cfg(all(target_arch = "x86_64", not(any(miri, bun_no_asm))))]
 fn has_bmi2() -> bool {
     is_x86_feature_detected!("bmi1") && is_x86_feature_detected!("bmi2")
 }
@@ -92,12 +92,12 @@ fn has_bmi2() -> bool {
 /// Whether lookups are so cheap that more lanes pay.
 fn can_split() -> bool {
     cfg_select! {
-        all(target_arch = "x86_64", not(miri)) => has_bmi2(),
+        all(target_arch = "x86_64", not(any(miri, bun_no_asm))) => has_bmi2(),
         _ => true,
     }
 }
 
-#[cfg(all(target_arch = "x86_64", not(miri)))]
+#[cfg(all(target_arch = "x86_64", not(any(miri, bun_no_asm))))]
 macro_rules! lookup {
     ($index:literal) => {
         lines!(
@@ -258,7 +258,7 @@ impl HuffmanTable {
     #[inline(always)]
     unsafe fn compact(&self, pairs: &[u8; 16], to: *mut u8) -> usize {
         cfg_select! {
-            miri => {
+            any(miri, bun_no_asm) => {
                 pairs.as_chunks().0.iter().fold(0, |len, &[first, second]| {
                     // SAFETY: as the caller promises.
                     unsafe { to.add(len).cast::<[u8; 2]>().write([first, second]) };
@@ -465,7 +465,7 @@ impl HuffmanTable {
                 );
                 return start + count.next_multiple_of(10);
             }
-            #[cfg(all(target_arch = "x86_64", not(miri)))]
+            #[cfg(all(target_arch = "x86_64", not(any(miri, bun_no_asm))))]
             if let Some(positions) = positions.as_mut_array()
                 && has_bmi2()
             {
@@ -488,7 +488,7 @@ impl HuffmanTable {
     }
 
     /// SAFETY: as for `decode::<4, 3, 2, 1>()`, with BMI1 and BMI2.
-    #[cfg(all(target_arch = "x86_64", not(miri)))]
+    #[cfg(all(target_arch = "x86_64", not(any(miri, bun_no_asm))))]
     #[inline(always)]
     unsafe fn decode_4(
         &self,
@@ -589,7 +589,7 @@ impl HuffmanTable {
     }
 
     /// The same for all stages, from their start, if the codes are not long.
-    #[cfg(not(all(target_arch = "x86_64", not(miri))))]
+    #[cfg(not(all(target_arch = "x86_64", not(any(miri, bun_no_asm)))))]
     #[inline(always)]
     unsafe fn decode_8<const WIDTH: usize>(
         &self,
@@ -607,7 +607,7 @@ impl HuffmanTable {
     }
 
     /// With BMI1 and BMI2. What it decodes in the first 8 bytes of `src` means nothing.
-    #[cfg(all(target_arch = "x86_64", not(miri)))]
+    #[cfg(all(target_arch = "x86_64", not(any(miri, bun_no_asm))))]
     #[inline(never)]
     unsafe fn decode_8<const WIDTH: usize>(
         &self,

@@ -1490,6 +1490,8 @@ mod draft {
         } else {
             "arm64"
         }
+    } else if cfg!(target_arch = "powerpc64") {
+        "ppc64le"
     } else {
         "x64"
     };
@@ -1559,6 +1561,11 @@ mod draft {
             #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
             {
                 (mc.pc as usize, mc.regs[29] as usize, mc.sp as usize)
+            }
+            // gp_regs[32] is the NIP; JavaScriptCore keeps its frame pointer in r31, and r1 is the stack pointer.
+            #[cfg(all(target_os = "linux", target_arch = "powerpc64"))]
+            {
+                (mc.gp_regs[32] as usize, mc.gp_regs[31] as usize, mc.gp_regs[1] as usize)
             }
             #[cfg(all(target_os = "macos", target_arch = "x86_64"))]
             {
@@ -2537,6 +2544,11 @@ mod draft {
             #[cfg(all(target_os = "linux", not(target_env = "musl"), target_arch = "aarch64"))]
             {
                 b'L'
+            }
+            // Not a platform bun.report decodes: the letter only keeps the trace string well-formed.
+            #[cfg(all(target_os = "linux", target_arch = "powerpc64"))]
+            {
+                b'p'
             }
             #[cfg(all(target_os = "linux", target_env = "musl", target_arch = "x86_64"))]
             {

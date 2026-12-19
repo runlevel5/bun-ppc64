@@ -7,7 +7,7 @@ pub fn consume_stripes<'a>(
     factors: [u64; 2],
     stripes: &'a [[u8; 32]],
 ) -> &'a [[u8; 32]] {
-    #[cfg(all(target_arch = "x86_64", not(miri)))]
+    #[cfg(all(target_arch = "x86_64", not(any(miri, bun_no_asm))))]
     if stripes.len() >= 16 && is_x86_feature_detected!("avx2") {
         let fours = stripes.as_chunks().0;
         // SAFETY: see above.
@@ -19,7 +19,7 @@ pub fn consume_stripes<'a>(
 }
 
 /// For all but the last of `fours`. SAFETY: they are two or more.
-#[cfg(all(target_arch = "x86_64", not(miri)))]
+#[cfg(all(target_arch = "x86_64", not(any(miri, bun_no_asm))))]
 #[target_feature(enable = "avx2")]
 unsafe fn with_avx2([a, b, c, d]: &mut [u64; 4], factors: [u64; 2], fours: &[[[u8; 32]; 4]]) {
     macro_rules! multiply {
