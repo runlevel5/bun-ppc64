@@ -18,7 +18,7 @@
 #include <stdint.h>
 #if HWY_ARCH_ARM_A64
 #include <arm_acle.h>
-#else
+#elif HWY_ARCH_X86
 #include <cpuid.h>
 #endif
 

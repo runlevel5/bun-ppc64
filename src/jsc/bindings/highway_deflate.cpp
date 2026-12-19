@@ -197,8 +197,11 @@ struct BitState {
 #if HWY_ARCH_X86
 // Or clang finds something that takes more instructions, or another order.
 #define BUN_KEEP(vector) __asm__ volatile("" : "+x"((vector).raw))
-#else
+#elif HWY_ARCH_ARM_A64
 #define BUN_KEEP(vector) __asm__ volatile("" : "+w"((vector).raw))
+#else
+// Only a hint for the register allocator.
+#define BUN_KEEP(vector) ((void)(vector))
 #endif
 
 HWY_BEFORE_NAMESPACE();

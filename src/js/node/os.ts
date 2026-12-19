@@ -140,7 +140,7 @@ function bound(binding: Binding) {
     },
     cpus: lazyCpus(binding),
     endianness: function () {
-      return process.arch === "arm64" || process.arch === "x64" //
+      return process.arch === "arm64" || process.arch === "x64" || process.arch === "ppc64" // ppc64 here is ppc64le
         ? "LE"
         : $bundleError("TODO: endianness");
     },
@@ -202,7 +202,9 @@ function bound(binding: Binding) {
           ? process.platform === "freebsd"
             ? "amd64"
             : "x86_64"
-          : $bundleError("TODO: machine");
+          : process.arch === "ppc64"
+            ? "ppc64le"
+            : $bundleError("TODO: machine");
     },
     devNull: process.platform === "win32" ? "\\\\.\\nul" : "/dev/null",
     get EOL() {

@@ -129,12 +129,48 @@ static uint8_t aarch64_cpu_features()
 
 #endif
 
+#if CPU(PPC64) && OS(LINUX)
+
+#include <sys/auxv.h>
+
+// The bit positions of Flags in src/crash_handler/CPUFeatures.rs.
+enum class PPC64CPUFeature : uint8_t {
+    altivec = 1,
+    vsx = 2,
+    arch_2_07 = 3,
+    arch_3_00 = 4,
+    arch_3_1 = 5,
+};
+
+static uint8_t ppc64_cpu_features()
+{
+    uint8_t features = 0;
+    // The AT_HWCAP and AT_HWCAP2 bits of arch/powerpc/include/uapi/asm/cputable.h.
+    unsigned long hwcap = getauxval(AT_HWCAP);
+    unsigned long hwcap2 = getauxval(AT_HWCAP2);
+    if (hwcap & 0x10000000) // PPC_FEATURE_HAS_ALTIVEC
+        features |= 1 << static_cast<uint8_t>(PPC64CPUFeature::altivec);
+    if (hwcap & 0x00000080) // PPC_FEATURE_HAS_VSX
+        features |= 1 << static_cast<uint8_t>(PPC64CPUFeature::vsx);
+    if (hwcap2 & 0x80000000) // PPC_FEATURE2_ARCH_2_07
+        features |= 1 << static_cast<uint8_t>(PPC64CPUFeature::arch_2_07);
+    if (hwcap2 & 0x00800000) // PPC_FEATURE2_ARCH_3_00
+        features |= 1 << static_cast<uint8_t>(PPC64CPUFeature::arch_3_00);
+    if (hwcap2 & 0x00040000) // PPC_FEATURE2_ARCH_3_1
+        features |= 1 << static_cast<uint8_t>(PPC64CPUFeature::arch_3_1);
+    return features;
+}
+
+#endif
+
 extern "C" uint8_t bun_cpu_features()
 {
 #if CPU(X86_64)
     return x86_cpu_features();
 #elif CPU(ARM64)
     return aarch64_cpu_features();
+#elif CPU(PPC64) && OS(LINUX)
+    return ppc64_cpu_features();
 #else
 #error "Unknown architecture"
 #endif

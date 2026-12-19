@@ -291,8 +291,11 @@ template<class T, size_t N> static HWY_INLINE Lanes<T, N> Mask(auto holds)
     for (auto& part : parts) {
 #if HWY_ARCH_ARM_A64
         asm("" : "+w"(part));
-#else
+#elif HWY_ARCH_X86
         asm("" : "+x"(part));
+#else
+        // Only a hint for the register allocator.
+        (void)part;
 #endif
     }
     return As<Lanes<T, N>>(parts);
@@ -377,7 +380,7 @@ static HWY_INLINE U16x16 LookUp(std::array<uint8_t, 16> table, U16x16 indices)
     return Natively<U16x16>(twice, As<U8x32>(indices), [](auto a, auto b) HWY_ATTR { return hn::TableLookupBytesOr0(a, b); });
 }
 
-#if HWY_ARCH_X86
+#if !HWY_ARCH_ARM_A64
 // The sums of the products of neighbours.
 static HWY_INLINE I32x8 Dot(I16x16 a, I16x16 b)
 {

@@ -24,7 +24,7 @@ CHECK_FRAME_INDEX(kFirstJSArgumentIndex)
 
 // Our enum folds kFrameConstantPoolIndex into kFrameFPIndex, which is only
 // valid when no constant pool slot is present (true everywhere but PPC64)
-static_assert(real_v8::internal::Internals::kFrameCPSlotCount == 0,
+static_assert(real_v8::internal::Internals::kFrameCPSlotCount == v8::FunctionCallbackInfo<v8::Value>::kFrameCPSlotCount,
     "Bun's v8::FunctionCallbackInfo assumes no constant pool slot in the exit frame");
 
 static_assert(v8::FunctionCallbackInfo<v8::Value>::kFrameTypeApiCallExit

@@ -592,7 +592,7 @@ struct Hashes {
         HWY_INLINE Choice(uint32_t first)
         {
             for (size_t i = 0; i < std::size(indices); ++i) {
-                indices[i] = HWY_ARCH_X86 ? hn::BitCast(DU8(), hn::Iota(DU32(), i * kLanes) * hn::Set(DU32(), 0x01010101) + hn::Set(DU32(), first))
+                indices[i] = !HWY_ARCH_ARM_A64 ? hn::BitCast(DU8(), hn::Iota(DU32(), i * kLanes) * hn::Set(DU32(), 0x01010101) + hn::Set(DU32(), first))
                                           : hn::BitCast(DU8(), hn::Iota(DU16(), 0) * hn::Set(DU16(), 0x0101) + hn::Set(DU16(), first >> 16 * i));
             }
         }
@@ -605,7 +605,7 @@ struct Hashes {
     HWY_INLINE void Add(hn::Vec<DU8> bytes, const Choice& choice, uint32_t factors)
     {
         for (size_t i = 0; i < std::size(sums); ++i) {
-#if HWY_ARCH_X86
+#if !HWY_ARCH_ARM_A64
             sums[i] += Mix(bytes, choice.indices[i], factors);
 #else
             const int16x8_t two = vreinterpretq_s16_u8(hn::TableLookupBytes(bytes, choice.indices[i]).raw), factor = vdupq_n_s16(factors >> 16 * i);
@@ -885,8 +885,15 @@ struct Walkers {
 // How many bytes of the dictionary are left from `source` on. A huge number if it is not in there.
 static HWY_INLINE size_t Left(ptrdiff_t dictionary_end, ptrdiff_t source) { return source < dictionary_end ? dictionary_end - source : INT32_MAX; }
 
+// clang's preserve_most is for x86_64 and AArch64.
+#if HWY_ARCH_X86_64 || HWY_ARCH_ARM_A64
+#define BUN_PRESERVE_MOST __attribute__((preserve_most))
+#else
+#define BUN_PRESERVE_MOST
+#endif
+
 // For a long match, or none at all. Returns where it ends.
-static HWY_NOINLINE __attribute__((preserve_most)) size_t GoFar(Walkers& all, size_t walker, size_t round, size_t at)
+static HWY_NOINLINE BUN_PRESERVE_MOST size_t GoFar(Walkers& all, size_t walker, size_t round, size_t at)
 {
     ParseScratch& scratch = all.scratch;
     const size_t i = walker * kRounds + round;
@@ -964,7 +971,7 @@ static HWY_NOINLINE void Walk(const uint8_t* chunk, size_t first, size_t length,
     memcpy(rounds, all.rounds, sizeof rounds);
 }
 
-static HWY_NOINLINE __attribute__((preserve_most)) size_t GoFarInList(Walkers& all, size_t walker, size_t round, size_t k)
+static HWY_NOINLINE BUN_PRESERVE_MOST size_t GoFarInList(Walkers& all, size_t walker, size_t round, size_t k)
 {
     if (all.rounds[walker])
         return k + 1;
@@ -3550,7 +3557,9 @@ static HWY_NOINLINE void CountByContext(const uint8_t* lut, uint32_t* literals, 
     hn::Vec<DU8> rows[8];
     for (size_t i = 0; i < 8; ++i)
         rows[i] = hn::LoadDup128(d8, lut + 16 * i) | hn::LoadDup128(d8, lut + 256 + 16 * i);
-#if HWY_ARCH_X86
+// The loop below looks the byte up in each row from its own down to the first, where the table lookup takes an index of 16 or more
+// modulo 16: pshufb does, and so does vec_perm of the PPC targets. (Where it gives zero, only the byte's own row answers.)
+#if HWY_ARCH_X86 || HWY_TARGET == HWY_PPC8 || HWY_TARGET == HWY_PPC9 || HWY_TARGET == HWY_PPC10
     for (size_t i = 7; i; --i)
         rows[i] ^= rows[i - 1];
 #endif

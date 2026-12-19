@@ -104,9 +104,10 @@ HWY_BEFORE_NAMESPACE();
 namespace bun {
 namespace HWY_NAMESPACE {
 
-static bool InflateIsSupported() { return !HWY_ARCH_X86_64 || HWY_TARGET == HWY_AVX2; }
+// The kernels are written for AVX2 and NEON. Elsewhere the Rust decoder runs without them, as on x86_64 without AVX2.
+static bool InflateIsSupported() { return (HWY_ARCH_X86_64 && HWY_TARGET == HWY_AVX2) || HWY_ARCH_ARM_A64; }
 
-#if HWY_ARCH_X86_64 && HWY_TARGET != HWY_AVX2
+#if (HWY_ARCH_X86_64 && HWY_TARGET != HWY_AVX2) || !(HWY_ARCH_X86_64 || HWY_ARCH_ARM_A64)
 
 static bool InflatePrecode(uint64_t, uint8_t*) { return false; }
 static uint32_t InflateBuild(const InflateLitlens*, const InflateDistances*, uint32_t, uint32_t, uint32_t*, uint32_t*) { return 0; }
@@ -142,8 +143,11 @@ static HWY_INLINE void Pin(V& v)
 {
 #if HWY_ARCH_X86_64
     asm volatile("" : "+x"(v.raw));
-#else
+#elif HWY_ARCH_ARM_A64
     asm volatile("" : "+w"(v.raw));
+#else
+    // Only a hint for the register allocator.
+    (void)v;
 #endif
 }
 

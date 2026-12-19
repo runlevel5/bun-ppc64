@@ -160,6 +160,9 @@ static bool isInCompiledCode(const ucontext_t& context)
     uintptr_t instructionPointer = context.uc_mcontext.gregs[REG_RIP];
 #elif OS(LINUX) && CPU(ARM64)
     uintptr_t instructionPointer = context.uc_mcontext.pc;
+#elif OS(LINUX) && CPU(PPC64)
+    // gp_regs[PT_NIP]: the address of the faulting instruction.
+    uintptr_t instructionPointer = context.uc_mcontext.gp_regs[32];
 #elif OS(FREEBSD) && CPU(X86_64)
     uintptr_t instructionPointer = context.uc_mcontext.mc_rip;
 #elif OS(FREEBSD) && CPU(ARM64)
@@ -531,7 +534,11 @@ extern "C" void __real_abort();
 extern "C" void __wrap_abort()
 {
     Bun::reinstallCrashHandlerForAbort();
+#if CPU(PPC64)
+    return __real_abort();
+#else
     [[clang::musttail]] return __real_abort();
+#endif
 }
 #endif
 

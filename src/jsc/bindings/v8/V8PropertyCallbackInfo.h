@@ -22,6 +22,13 @@ public:
     // Slot indices relative to `args_`. kFrameConstantPoolIndex is folded into
     // kFrameFPIndex because Internals::kFrameCPSlotCount == 0 on every
     // architecture Bun supports (it is only 1 on PPC64).
+    // V8 keeps a constant pool slot in its exit frames on PPC64 (Internals::kFrameCPSlotCount),
+    // between the frame type and the saved FP, so every later slot is one further along there.
+#if defined(__powerpc64__)
+    static constexpr int kFrameCPSlotCount = 1;
+#else
+    static constexpr int kFrameCPSlotCount = 0;
+#endif
     enum {
         // Frame arguments block.
         kPropertyKeyIndex = 0,
@@ -29,20 +36,20 @@ public:
         // Regular ExitFrame structure.
         kFrameSPIndex = 1,
         kFrameTypeIndex = 2, // Smi-encoded frame type
-        kFrameFPIndex = 3,
-        kFramePCIndex = 4,
+        kFrameFPIndex = 3 + kFrameCPSlotCount,
+        kFramePCIndex = 4 + kFrameCPSlotCount,
 
         // Other arguments block (kFirstApiArgumentIndex).
-        kIsolateIndex = 5, // raw Isolate*
-        kReturnValueIndex = 6,
-        kCallbackInfoIndex = 7, // tagged pointer to AccessorInfo-like {map, data}
-        kHolderIndex = 8,
+        kIsolateIndex = 5 + kFrameCPSlotCount, // raw Isolate*
+        kReturnValueIndex = 6 + kFrameCPSlotCount,
+        kCallbackInfoIndex = 7 + kFrameCPSlotCount, // tagged pointer to AccessorInfo-like {map, data}
+        kHolderIndex = 8 + kFrameCPSlotCount,
 
         // Optional part, used only by setter/definer/deleter callbacks.
-        kShouldThrowOnErrorIndex = 9,
-        kValueIndex = 10,
+        kShouldThrowOnErrorIndex = 9 + kFrameCPSlotCount,
+        kValueIndex = 10 + kFrameCPSlotCount,
 
-        kFullArgsLength = 11,
+        kFullArgsLength = 11 + kFrameCPSlotCount,
     };
 
     // v8::internal::Internals::kFrameTypeApiNamedAccessorExit. Stored Smi-encoded
