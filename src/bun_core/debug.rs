@@ -274,6 +274,8 @@ impl StackIterator {
     }
 }
 
+// Only read where frame_address() has a real frame pointer to offer (x86_64, aarch64).
+#[cfg_attr(not(any(target_arch = "x86_64", target_arch = "aarch64")), allow(dead_code))]
 pub(crate) const PC_OFFSET: usize = StackIterator::PC_OFFSET;
 
 /// Capture the current thread's call stack.

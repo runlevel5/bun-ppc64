@@ -1123,6 +1123,11 @@ impl<'a> Resolver<'a> {
             unsafe {
                 core::arch::asm!("brk #0xf000")
             };
+            #[cfg(all(unix, not(any(target_arch = "x86_64", target_arch = "aarch64"))))]
+            // SAFETY: raising SIGTRAP in this thread has no preconditions.
+            unsafe {
+                libc::raise(libc::SIGTRAP)
+            };
         }
 
         let original_order = self.extension_order;

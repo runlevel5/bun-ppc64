@@ -43,6 +43,7 @@ const IS_FREEBSD: bool = cfg!(target_os = "freebsd");
 pub const IS_KQUEUE: bool = IS_MAC || IS_FREEBSD;
 const IS_AARCH64: bool = cfg!(target_arch = "aarch64");
 const IS_X64: bool = cfg!(target_arch = "x86_64");
+const IS_PPC64LE: bool = cfg!(all(target_arch = "powerpc64", target_endian = "little"));
 pub const IS_MUSL: bool = cfg!(target_env = "musl");
 pub const IS_ANDROID: bool = cfg!(target_os = "android");
 pub const ALLOW_ASSERT: bool = IS_DEBUG || IS_TEST || build_options::RELEASE_SAFE;
@@ -176,6 +177,8 @@ pub enum Architecture {
     X64,
     Arm64,
     Wasm,
+    /// powerpc64le (ELFv2). Node calls it "ppc64".
+    Ppc64,
 }
 
 impl Architecture {
@@ -185,6 +188,7 @@ impl Architecture {
             Self::X64 => "x64",
             Self::Arm64 => "aarch64",
             Self::Wasm => "wasm",
+            Self::Ppc64 => "ppc64le",
         }
     }
 }
@@ -197,6 +201,9 @@ crate::comptime_string_map! {
         b"aarch64" => Architecture::Arm64,
         b"arm64" => Architecture::Arm64,
         b"wasm" => Architecture::Wasm,
+        b"ppc64" => Architecture::Ppc64,
+        b"ppc64le" => Architecture::Ppc64,
+        b"powerpc64le" => Architecture::Ppc64,
     };
 }
 
@@ -206,6 +213,8 @@ pub const ARCH: Architecture = if IS_WASM {
     Architecture::X64
 } else if IS_AARCH64 {
     Architecture::Arm64
+} else if IS_PPC64LE {
+    Architecture::Ppc64
 } else {
     panic!("Please add your architecture to the Architecture enum")
 };

@@ -71,7 +71,20 @@ unsafe fn raw_syscall6(
         }
         return ret;
     }
-    #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+    #[cfg(target_arch = "powerpc64")]
+    {
+        // Through libc's syscall(3): `sc` reports failure in cr0.SO with a
+        // positive errno in r3, which is not this function's convention, and
+        // inline assembly for PowerPC is not stable. Callers get `-errno`.
+        // SAFETY: the caller's obligations are those of the syscall itself.
+        let ret = unsafe { libc::syscall(nr as libc::c_long, a1, a2, a3, a4, a5, a6) };
+        if ret == -1 {
+            // SAFETY: __errno_location() is this thread's errno.
+            return -(unsafe { *libc::__errno_location() } as isize);
+        }
+        return ret as isize;
+    }
+    #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64", target_arch = "powerpc64")))]
     compile_error!("raw_syscall6: unsupported architecture");
 }
 

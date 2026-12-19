@@ -1472,6 +1472,8 @@ mod draft {
         } else {
             "arm64"
         }
+    } else if cfg!(target_arch = "powerpc64") {
+        "ppc64le"
     } else {
         "x64"
     };
@@ -2338,6 +2340,11 @@ mod draft {
             #[cfg(all(target_os = "linux", not(target_env = "musl"), target_arch = "aarch64"))]
             {
                 b'L'
+            }
+            // Not a platform bun.report decodes: the letter only keeps the trace string well-formed.
+            #[cfg(all(target_os = "linux", target_arch = "powerpc64"))]
+            {
+                b'p'
             }
             #[cfg(all(target_os = "linux", target_env = "musl", target_arch = "x86_64"))]
             {

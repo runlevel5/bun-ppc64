@@ -100,6 +100,8 @@ impl Version {
 
     pub(crate) const ARCH_LABEL: &'static str = if cfg!(target_arch = "aarch64") {
         "aarch64"
+    } else if cfg!(target_arch = "powerpc64") {
+        "ppc64le"
     } else {
         "x64"
     };
