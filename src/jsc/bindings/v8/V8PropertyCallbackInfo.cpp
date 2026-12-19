@@ -20,7 +20,7 @@ CHECK_PROPERTY_FRAME_INDEX(kShouldThrowOnErrorIndex)
 CHECK_PROPERTY_FRAME_INDEX(kValueIndex)
 CHECK_PROPERTY_FRAME_INDEX(kFullArgsLength)
 
-static_assert(real_v8::internal::Internals::kFrameCPSlotCount == 0,
+static_assert(real_v8::internal::Internals::kFrameCPSlotCount == v8::PropertyCallbackInfo<v8::Value>::kFrameCPSlotCount,
     "Bun's v8::PropertyCallbackInfo assumes no constant pool slot in the exit frame");
 
 static_assert(v8::PropertyCallbackInfo<v8::Value>::kFrameTypeApiNamedAccessorExit

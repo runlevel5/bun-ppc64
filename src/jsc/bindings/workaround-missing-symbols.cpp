@@ -87,7 +87,7 @@ std::atomic<int> wtfStringCopyCount;
 #ifndef _STAT_VER
 #if defined(__aarch64__)
 #define _STAT_VER 0
-#elif defined(__x86_64__)
+#elif defined(__x86_64__) || defined(__powerpc64__)
 #define _STAT_VER 1
 #else
 #define _STAT_VER 3
@@ -97,7 +97,8 @@ std::atomic<int> wtfStringCopyCount;
 #if defined(__x86_64__)
 #define BUN_GLIBC_BASE "GLIBC_2.2.5"
 #define BUN_GLIBC_2_4 "GLIBC_2.4"
-#elif defined(__aarch64__)
+#elif defined(__aarch64__) || (defined(__powerpc64__) && defined(__LITTLE_ENDIAN__))
+// powerpc64le (ELFv2) also starts at glibc 2.17.
 #define BUN_GLIBC_BASE "GLIBC_2.17"
 #define BUN_GLIBC_2_4 "GLIBC_2.17"
 #endif
@@ -114,7 +115,7 @@ BUN_SYMVER(logf, BUN_GLIBC_BASE);
 BUN_SYMVER(pow, BUN_GLIBC_BASE);
 BUN_SYMVER(powf, BUN_GLIBC_BASE);
 
-#if defined(__x86_64__) || defined(__aarch64__)
+#if defined(__x86_64__) || defined(__aarch64__) || (defined(__powerpc64__) && defined(__LITTLE_ENDIAN__))
 #define BUN_WRAP_GLIBC_SYMBOL(symbol) __wrap_##symbol
 #else
 #define BUN_WRAP_GLIBC_SYMBOL(symbol) symbol

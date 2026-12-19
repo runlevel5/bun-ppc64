@@ -24,6 +24,13 @@ public:
     // V8FunctionCallbackInfo.cpp). kFrameConstantPoolIndex is folded into
     // kFrameFPIndex because Internals::kFrameCPSlotCount == 0 on every
     // architecture Bun supports (it is only 1 on PPC64).
+    // V8 keeps a constant pool slot in its exit frames on PPC64 (Internals::kFrameCPSlotCount),
+    // between the frame type and the saved FP, so every later slot is one further along there.
+#if defined(__powerpc64__)
+    static constexpr int kFrameCPSlotCount = 1;
+#else
+    static constexpr int kFrameCPSlotCount = 0;
+#endif
     enum {
         // Optional frame arguments block (only for API_CONSTRUCT_EXIT frames).
         kNewTargetIndex = -1,
@@ -32,18 +39,18 @@ public:
         kArgcIndex = 0, // raw integer, not a Smi
         kFrameSPIndex = 1,
         kFrameTypeIndex = 2, // Smi-encoded frame type
-        kFrameFPIndex = 3,
-        kFramePCIndex = 4,
+        kFrameFPIndex = 3 + kFrameCPSlotCount,
+        kFramePCIndex = 4 + kFrameCPSlotCount,
 
         // API arguments block.
-        kIsolateIndex = 5, // raw Isolate*
-        kReturnValueIndex = 6,
-        kContextIndex = 7, // raw context pointer
-        kTargetIndex = 8,
+        kIsolateIndex = 5 + kFrameCPSlotCount, // raw Isolate*
+        kReturnValueIndex = 6 + kFrameCPSlotCount,
+        kContextIndex = 7 + kFrameCPSlotCount, // raw context pointer
+        kTargetIndex = 8 + kFrameCPSlotCount,
 
         // JS arguments block.
-        kReceiverIndex = 9,
-        kFirstJSArgumentIndex = 10,
+        kReceiverIndex = 9 + kFrameCPSlotCount,
+        kFirstJSArgumentIndex = 10 + kFrameCPSlotCount,
     };
 
     // v8::internal::Internals::kFrameTypeApi{Call,Construct}Exit. Stored
