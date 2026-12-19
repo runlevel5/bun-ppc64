@@ -8,7 +8,7 @@
 
 import { execSync } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, symlinkSync } from "node:fs";
-import { homedir, arch as hostArch, platform as hostPlatform } from "node:os";
+import { endianness, homedir, arch as hostArch, platform as hostPlatform } from "node:os";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import { locations, pins } from "./ci-images/spec.ts";
 import { NODEJS_ABI_VERSION, NODEJS_V8_VERSION, NODEJS_VERSION } from "./deps/nodejs-headers.ts";
@@ -19,7 +19,7 @@ import { clangTargetArch, toolchainOverride } from "./tools.ts";
 import { cyan, dim, green } from "./tty.ts";
 
 export type OS = "linux" | "darwin" | "windows" | "freebsd";
-export type Arch = "x64" | "aarch64";
+export type Arch = "x64" | "aarch64" | "ppc64le";
 export type Abi = "gnu" | "musl" | "android";
 export type BuildType = "Debug" | "Release" | "RelWithDebInfo" | "MinSizeRel";
 /** `full` builds bun. `codegen` runs the code generators and nothing else; it resolves a {@link CodegenConfig}, not a {@link Config}. */
@@ -98,6 +98,8 @@ export interface Config {
   unix: boolean;
   x64: boolean;
   arm64: boolean;
+  /** powerpc64le (ELFv2, little-endian). */
+  ppc64: boolean;
 
   /**
    * What's running the build. Differs from os/arch/windows (target) in a
@@ -648,7 +650,9 @@ export function detectHost(): Host {
       ? "x64"
       : a === "arm64"
         ? "aarch64"
-        : (() => {
+        : a === "ppc64" && endianness() === "LE"
+          ? "ppc64le"
+          : (() => {
             throw new BuildError(`Unsupported host architecture: ${a}`, { hint: "Bun builds on x64 or arm64" });
           })();
 
@@ -705,7 +709,7 @@ export function detectFreebsdSysroot(arch: Arch): string | undefined {
   const env = process.env.FREEBSD_SYSROOT;
   if (env && looksValid(env)) return env;
   const candidate = locations.freebsdSysroot[arch];
-  return looksValid(candidate) ? candidate : undefined;
+  return candidate !== undefined && looksValid(candidate) ? candidate : undefined;
 }
 
 /**
@@ -718,7 +722,7 @@ export function detectLinuxGlibcSysroot(arch: Arch): string | undefined {
   const env = process.env.LINUX_GLIBC_SYSROOT;
   if (env && looksValid(env)) return env;
   const candidate = locations.glibcSysroot[arch];
-  return looksValid(candidate) ? candidate : undefined;
+  return candidate !== undefined && looksValid(candidate) ? candidate : undefined;
 }
 
 /**
@@ -731,7 +735,7 @@ export function detectLinuxMuslSysroot(arch: Arch): string | undefined {
   const env = process.env.LINUX_MUSL_SYSROOT;
   if (env && looksValid(env)) return env;
   const candidate = locations.muslSysroot[arch];
-  return looksValid(candidate) ? candidate : undefined;
+  return candidate !== undefined && looksValid(candidate) ? candidate : undefined;
 }
 
 /**
@@ -1013,6 +1017,7 @@ export type CodegenFields = Pick<
   | "os"
   | "abi"
   | "x64"
+  | "ppc64"
   | "debug"
   | "cwd"
   | "buildDir"
@@ -1040,7 +1045,7 @@ export function resolveCodegenConfig(partial: PartialConfig, toolchain: JsToolch
   const arch = partial.arch ?? host.arch;
   const { linux, darwin, windows, freebsd, darwinCross, buildType, release, ci, buildkite, asan, ...base } =
     resolveBase(partial, host, os, arch, toolchain);
-  return { ...base, mode: "codegen", host, os, x64: arch === "x64" };
+  return { ...base, mode: "codegen", host, os, x64: arch === "x64", ppc64: arch === "ppc64le" };
 }
 
 export function resolveConfig(partial: PartialConfig, toolchain: Toolchain): Config {
@@ -1093,6 +1098,7 @@ export function resolveConfig(partial: PartialConfig, toolchain: Toolchain): Con
   const unix = linux || darwin || freebsd;
   const x64 = arch === "x64";
   const arm64 = arch === "aarch64";
+  const ppc64 = arch === "ppc64le";
   // Windows target on a non-Windows host (clang-cl + lld-link + xwin
   // sysroot). See the cross block further down.
 
@@ -1123,6 +1129,8 @@ export function resolveConfig(partial: PartialConfig, toolchain: Toolchain): Con
   // __sancov_gen_.1"). The copies of an inline function that ThinLTO does not
   // keep become available_externally, their module-private guards included,
   // and inlining one leaves a reference to guards that nothing defines.
+  // ppc64le: off by default (not built that way upstream; `--lto=on` to try it).
+  if (ppc64 && partial.lto === undefined) lto = false;
   if (asan || fuzzilli) {
     lto = false;
   }
@@ -1181,7 +1189,8 @@ export function resolveConfig(partial: PartialConfig, toolchain: Toolchain): Con
 
   // TinyCC: off on Android (no upstream bionic support; FFI cc() falls back
   // to dlopen-only) and FreeBSD (oven-sh/tinycc has no FreeBSD target).
-  const tinycc = partial.tinycc ?? !(abi === "android" || freebsd);
+  // ppc64le: TinyCC has no PowerPC backend.
+  const tinycc = partial.tinycc ?? !(abi === "android" || freebsd || ppc64);
 
   const valgrind = partial.valgrind ?? false;
   const hardened = partial.hardened ?? false;
@@ -1200,7 +1209,8 @@ export function resolveConfig(partial: PartialConfig, toolchain: Toolchain): Con
   const vendorDir = resolve(cwd, "vendor");
 
   const localDeps = parseLocalDeps(partial.localDeps, cwd);
-  const webkit = partial.webkit ?? (localDeps.WebKit !== undefined ? "local" : "prebuilt");
+  // ppc64le: oven-sh/WebKit publishes no prebuilt JavaScriptCore, so whatever the profile says it is the local one.
+  const webkit = arch === "ppc64le" ? "local" : (partial.webkit ?? (localDeps.WebKit !== undefined ? "local" : "prebuilt"));
   if (webkit === "local") {
     localDeps.WebKit ??= expandLocalPath(process.env.BUN_WEBKIT_PATH || resolve(vendorDir, "WebKit"), cwd);
   }
@@ -1501,6 +1511,7 @@ export function resolveConfig(partial: PartialConfig, toolchain: Toolchain): Con
     unix,
     x64,
     arm64,
+    ppc64,
     host,
     canRunOnHost:
       os === host.os &&

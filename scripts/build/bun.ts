@@ -771,7 +771,7 @@ function emitSmokeTest(n: Graph, cfg: Config, exe: string, exeName: string): str
   const q = (p: string) => quote(p, cfg.windows);
   let testCmd: string;
   if (cfg.linux && cfg.asan) {
-    const arch = cfg.x64 ? "x86_64" : "aarch64";
+    const arch = cfg.x64 ? "x86_64" : cfg.ppc64 ? "ppc64le" : "aarch64";
     testCmd = `setarch ${arch} -R ${q(exe)} --revision || ${q(exe)} --revision`;
   } else {
     testCmd = `${q(exe)} --revision`;

@@ -66,7 +66,7 @@ export function codegenTarget(cfg: CodegenFields): { platform: string; arch: str
           : cfg.os === "freebsd"
             ? "freebsd"
             : "linux";
-  const arch = cfg.x64 ? "x64" : "arm64";
+  const arch = cfg.x64 ? "x64" : cfg.ppc64 ? "ppc64" : "arm64";
   return { platform, arch };
 }
 

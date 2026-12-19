@@ -1,0 +1,18 @@
+Accept powerpc64le as a target CPU.
+
+BoringSSL has no assembly for it, so every primitive takes its portable C
+path. The architecture is 64-bit, little-endian and two's-complement, which
+is all the C code asks for.
+
+--- a/include/openssl/target.h
++++ b/include/openssl/target.h
+@@ -40,6 +40,9 @@
+ #elif defined(__MIPSEL__) && defined(__LP64__)
+ #define OPENSSL_64_BIT
+ #define OPENSSL_MIPS64
++#elif defined(__powerpc64__) && defined(__LITTLE_ENDIAN__)
++#define OPENSSL_64_BIT
++#define OPENSSL_PPC64LE
+ #elif defined(__riscv) && __SIZEOF_POINTER__ == 8
+ #define OPENSSL_64_BIT
+ #define OPENSSL_RISCV64

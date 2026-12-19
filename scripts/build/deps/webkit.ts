@@ -755,6 +755,8 @@ function webkitLists(wk: WebKitBuild): WebKitLists {
     ...flag("ENABLE_JAVASCRIPTCORE_TOOLS", cfg.darwin),
     ...flag("WTF_CPU_X86_64", cfg.x64),
     ...flag("WTF_CPU_ARM64", cfg.arm64),
+    ...flag("WTF_CPU_PPC64", cfg.ppc64),
+    ...flag("WTF_CPU_PPC64LE", cfg.ppc64),
     COMPILER_IS_GCC_OR_CLANG: "ON",
     LOWERCASE_EVENT_LOOP_TYPE: "bun",
     ...Object.fromEntries(buildOptions(cfg).map(([name, value]) => [name, String(value)])),
@@ -1327,8 +1329,15 @@ function jscCodegenSteps(wk: WebKitBuild, lists: LibraryLists): { headers: strin
   gen(wk, {
     outputs: [join(DS, "AirOpcode.h"), join(DS, "AirOpcodeGenerated.h")],
     implicitOutputs: [join(DS, "AirOpcodeUtils.h")],
-    cmd: [cfg.bun, join(JSC, "b3", "air", "opcode_generator.ts"), join(JSC, "b3", "air", "AirOpcode.opcodes")],
-    inputs: [join(JSC, "b3", "air", "opcode_generator.ts"), join(JSC, "b3", "air", "AirOpcode.opcodes")],
+    cmd: [
+      offlineAsmRunner(cfg).run,
+      join(JSC, "b3", "air", `opcode_generator${offlineAsmRunner(cfg).ext}`),
+      join(JSC, "b3", "air", "AirOpcode.opcodes"),
+    ],
+    inputs: [
+      join(JSC, "b3", "air", `opcode_generator${offlineAsmRunner(cfg).ext}`),
+      join(JSC, "b3", "air", "AirOpcode.opcodes"),
+    ],
     desc: "AirOpcode",
   });
   headers.push(join(DS, "AirOpcode.h"), join(DS, "AirOpcodeGenerated.h"), join(DS, "AirOpcodeUtils.h"));
@@ -1662,6 +1671,15 @@ function standaloneExeLinkFlags(cfg: Config): string[] {
 // ─── JavaScriptCore: LLInt ───
 
 /**
+ * What runs offlineasm and the Air opcode generator, and the extension of their
+ * scripts. The PPC64 backends of both exist only in the Ruby generators, which
+ * take the same arguments as the TypeScript ones.
+ */
+function offlineAsmRunner(cfg: Config): { run: string; ext: ".ts" | ".rb" } {
+  return cfg.ppc64 ? { run: "ruby", ext: ".rb" } : { run: cfg.bun, ext: ".ts" };
+}
+
+/**
  * settings extractor exe → LLIntDesiredOffsets.h → offsets extractor exe →
  * LLIntAssembly.h, each step parsed by offlineasm: three generator
  * steps, two single-file source groups and two target executables. Returns
@@ -1677,9 +1695,10 @@ function llintSteps(
   const offlineasm = join(JSC, "offlineasm");
   const llintAsmFiles = lists.paths("LLINT_ASM");
   // All of them: each generator writes a hash of the directory's scripts (self_hash.ts).
-  const offlineAsmScripts = filesIn(offlineasm, ".ts");
+  const runner = offlineAsmRunner(cfg);
+  const offlineAsmScripts = filesIn(offlineasm, runner.ext);
   const lowLevelInterpreterAsm = join(JSC, "llint", "LowLevelInterpreter.asm");
-  const backend = cfg.x64 ? "X86_64" : "ARM64";
+  const backend = cfg.x64 ? "X86_64" : cfg.ppc64 ? "PPC64" : "ARM64";
   // asm.ts only (OFFLINE_ASM_FORMAT_ARGS); the two extractor generators take
   // just the backend. --binary-format=ELF makes asm.ts emit .type/.size for
   // each opcode label; those pair with the plain (non-.L) debug labels
@@ -1701,8 +1720,8 @@ function llintSteps(
   gen(wk, {
     outputs: [llintDesiredSettings],
     cmd: [
-      cfg.bun,
-      join(offlineasm, "generate_settings_extractor.ts"),
+      runner.run,
+      join(offlineasm, `generate_settings_extractor${runner.ext}`),
       `-I${DS}/`,
       lowLevelInterpreterAsm,
       llintDesiredSettings,
@@ -1723,8 +1742,8 @@ function llintSteps(
   gen(wk, {
     outputs: [llintDesiredOffsets],
     cmd: [
-      cfg.bun,
-      join(offlineasm, "generate_offset_extractor.ts"),
+      runner.run,
+      join(offlineasm, `generate_offset_extractor${runner.ext}`),
       `-I${DS}/`,
       lowLevelInterpreterAsm,
       settingsExe,
@@ -1753,8 +1772,8 @@ function llintSteps(
   gen(wk, {
     outputs: [llintAssembly],
     cmd: [
-      cfg.bun,
-      join(offlineasm, "asm.ts"),
+      runner.run,
+      join(offlineasm, `asm${runner.ext}`),
       `-I${DS}/`,
       lowLevelInterpreterAsm,
       offsetsExe,

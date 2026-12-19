@@ -61,7 +61,7 @@ export function rustTarget(cfg: Config): string {
 
 /** `rustTarget()` on the bare target platform; `abi` is linux-only. */
 export function rustTriple(os: OS, arch: Arch, abi: Abi | undefined): string {
-  const rustArch = arch === "x64" ? "x86_64" : "aarch64";
+  const rustArch = arch === "x64" ? "x86_64" : arch === "ppc64le" ? "powerpc64le" : "aarch64";
   if (os === "darwin") return `${rustArch}-apple-darwin`;
   if (os === "windows") return `${rustArch}-pc-windows-msvc`;
   if (os === "freebsd") return `${rustArch}-unknown-freebsd`;
@@ -144,10 +144,12 @@ function rustCpuTargetFlags(cfg: Config): string[] {
     assert(parsed !== null, `rustCpuTargetFlags() can't translate cpuTargetFlags entry '${clangFlag}'`);
     const kind = parsed[1]!;
     const value = parsed[2]!;
+    // clang spells the POWER CPUs `power8`; LLVM itself, and so rustc, only knows `pwr8`.
+    const llvmCpu = cfg.ppc64 ? value.replace(/^power(\d+)$/, "pwr$1") : value;
     if (kind === "tune") {
-      rustflags.push(`-Ztune-cpu=${value}`);
+      rustflags.push(`-Ztune-cpu=${llvmCpu}`);
     } else if (kind === "cpu" || cfg.x64) {
-      rustflags.push(`-Ctarget-cpu=${value}`);
+      rustflags.push(`-Ctarget-cpu=${llvmCpu}`);
     } else {
       const [level, ...extensions] = value.split("+");
       assert(level === "armv8-a", `rustCpuTargetFlags() only knows how to spell -march=armv8-a, not -march=${value}`);
@@ -437,6 +439,10 @@ export function cargoBuildInvocation(cfg: Config): CargoInvocation {
   if (cfg.hardenedMalloc) rustflags.push("--cfg=bun_hardened_malloc");
   rustflags.push("--check-cfg=cfg(bun_hardened)");
   rustflags.push("--check-cfg=cfg(bun_bti)");
+  // The decoders' hand-written assembly is for x86_64 and AArch64: elsewhere they run the
+  // portable code that Miri runs.
+  rustflags.push("--check-cfg=cfg(bun_no_asm)");
+  if (cfg.ppc64) rustflags.push("--cfg=bun_no_asm");
   if (usesBranchProtection(cfg)) rustflags.push("--cfg=bun_bti");
   rustflags.push("--check-cfg=cfg(bun_starts_without_mdwe)");
   rustflags.push("--check-cfg=cfg(bun_locked_environment)");
