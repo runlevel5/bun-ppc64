@@ -112,6 +112,21 @@ const ARM: SimdKernel[] = [
   { define: "ARM_CRC32", flags: ["-march=armv8-a+crc"], sources: ["crc32_armv8"] },
 ];
 
+// ppc64le: mirrors the BASEARCH_PPC_FOUND block of CMakeLists.txt. functable.c
+// picks these at run time from AT_HWCAP/AT_HWCAP2 (power_features.c). POWER8 is
+// the baseline we build for, so its kernels are always the ones chosen; the
+// POWER9 compare256 only on a POWER9 or later.
+const POWER: SimdKernel[] = [
+  { define: "PPC_VMX", flags: ["-maltivec", "-mno-vsx"], sources: ["adler32_vmx", "slide_hash_vmx"] },
+  {
+    define: "POWER8_VSX",
+    flags: ["-mcpu=power8"],
+    sources: ["adler32_power8", "chunkset_power8", "slide_hash_power8"],
+  },
+  { define: "POWER8_VSX_CRC32", flags: ["-mcpu=power8"], sources: ["crc32_power8"] },
+  { define: "POWER9", flags: ["-mcpu=power9"], sources: ["compare256_power9"] },
+];
+
 /** SSE2 is the x64 fallback floor, so drop the scalar kernels it subsumes. */
 function x64Generic(): string[] {
   const subsumed = new Set(["chunkset_c", "compare256_c", "slide_hash_c"]);
@@ -205,6 +220,14 @@ export const zlib: Dependency = {
       }
       sources.push(...GENERIC.map(s => `arch/generic/${s}.c`));
       sources.push("arch/arm/arm_features.c");
+    } else if (cfg.ppc64) {
+      kernels = POWER;
+      archDir = "power";
+      defines.PPC_FEATURES = true;
+      defines.POWER_FEATURES = true;
+      defines.WITH_ALL_FALLBACKS = true;
+      sources.push(...GENERIC.map(s => `arch/generic/${s}.c`));
+      sources.push("arch/power/power_features.c");
     } else {
       throw new Error(`zlib: no SIMD kernel table for arch ${cfg.arch}`);
     }

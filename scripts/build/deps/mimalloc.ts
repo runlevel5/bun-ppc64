@@ -24,7 +24,7 @@ export const mimalloc: Dependency = {
     commit: MIMALLOC_COMMIT,
   }),
 
-  patches: ["patches/mimalloc/new-oom-hook.patch"],
+  patches: ["patches/mimalloc/new-oom-hook.patch", "patches/mimalloc/ppc64-pause.patch"],
 
   build: cfg => {
     // ─── Override behavior (global malloc replacement) ───

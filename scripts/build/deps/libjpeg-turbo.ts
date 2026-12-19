@@ -102,7 +102,12 @@ export const libjpegTurbo: Dependency = {
   ],
 
   build: cfg => {
-    const withSimd: [string, string] = ["#cmakedefine WITH_SIMD 1", "#define WITH_SIMD 1"];
+    // ppc64le: the C paths. libjpeg-turbo has AltiVec code (simd/powerpc) that is not wired up here yet.
+    const simd = !cfg.ppc64;
+    const withSimd: [string, string] = [
+      "#cmakedefine WITH_SIMD 1",
+      simd ? "#define WITH_SIMD 1" : "/* #undef WITH_SIMD */",
+    ];
     const srcDir = depSourceDir(cfg, "libjpeg-turbo");
     const hostWin = cfg.host.os === "windows";
     return {
@@ -112,7 +117,7 @@ export const libjpegTurbo: Dependency = {
         ...TURBOJPEG.map(f => `src/${f}.c`),
         "jbun_stubs.c",
         // dispatcher (provides jsimd_set_* the core calls when WITH_SIMD):
-        "simd/jsimd.c",
+        ...(simd ? ["simd/jsimd.c"] : []),
         ...(cfg.arm64 ? SIMD_ARM64.map(f => `simd/${f}.c`) : []),
         ...(cfg.x64 ? SIMD_X64.map(f => `simd/${f}.asm`) : []),
       ],

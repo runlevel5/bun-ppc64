@@ -342,7 +342,8 @@ export const webkit: Dependency = {
       USE_BUN_JSC_ADDITIONS: "ON",
       USE_BUN_EVENT_LOOP: "ON",
       // Match the prebuilt: JSC allocates through Bun's mimalloc, not libpas.
-      ...(cfg.asan ? {} : { USE_MIMALLOC: "ON", USE_EXTERNAL_MIMALLOC: "ON" }),
+      // USE_SYSTEM_MALLOC is WebKit's default where it has no libpas (ppc64le), and excludes mimalloc.
+      ...(cfg.asan ? {} : { USE_MIMALLOC: "ON", USE_EXTERNAL_MIMALLOC: "ON", USE_SYSTEM_MALLOC: "OFF" }),
       ENABLE_BUN_SKIP_FAILING_ASSERTIONS: "ON",
       ALLOW_LINE_AND_COLUMN_NUMBER_IN_BUILTINS: "ON",
       ENABLE_REMOTE_INSPECTOR: "ON",

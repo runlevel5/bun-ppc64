@@ -1,0 +1,20 @@
+Give mi_atomic_pause() a powerpc64 instruction.
+
+The fallback arm spells its memory order `mi_memory_order_seq_cst`, which is
+only a name in C: C++ needs `mi_memory_order(seq_cst)`, so the header does
+not compile as C++ on an architecture without its own arm. `or 27,27,27` is
+the yield hint.
+
+--- a/include/mimalloc/atomic.h
++++ b/include/mimalloc/atomic.h
+@@ -425,6 +425,10 @@
+ static inline void mi_atomic_pause(void) {
+   __asm__ volatile ("yield" ::: "memory");
+ }
++#elif (defined(__GNUC__) || defined(__clang__)) && defined(__powerpc64__)
++static inline void mi_atomic_pause(void) {
++  __asm__ volatile ("or 27,27,27" ::: "memory");  // yield
++}
+ #else
+ static inline void mi_atomic_pause(void) {
+   mi_atomic_thread_fence(mi_memory_order_seq_cst);

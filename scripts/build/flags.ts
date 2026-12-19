@@ -71,6 +71,11 @@ export const cpuTargetFlags: Flag[] = [
     desc: "ARM64 Windows: ARMv8-A base + CRC, generic tuning (clang-cl prefix required)",
   },
   {
+    flag: ["-mcpu=power8", "-mtune=power10"],
+    when: c => c.ppc64,
+    desc: "ppc64le: POWER8 (ISA 2.07) baseline, as the ppc64le distributions build, tuned for POWER10",
+  },
+  {
     flag: "-march=nehalem",
     when: c => c.x64,
     desc: "x64: Nehalem (2008) — no AVX, broadest compatibility",
