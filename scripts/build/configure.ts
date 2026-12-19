@@ -67,7 +67,9 @@ export function resolveJsToolchain(packageManager: PackageManager = "bun"): JsTo
   const windowsBin = packageManager === "npm" ? "esbuild.cmd" : "esbuild.exe";
   const esbuild = resolve(repoRoot, "node_modules", ".bin", host.os === "windows" ? windowsBin : "esbuild");
 
-  const bun = findBun(host.os);
+  // With prebuilt codegen nothing runs bun (see codegen.ts), so none is looked for.
+  const prebuiltCodegen = process.env.BUN_PREBUILT_CODEGEN;
+  const bun = prebuiltCodegen !== undefined && prebuiltCodegen !== "" ? "bun" : findBun(host.os);
   const npm = packageManager === "npm" ? findNpm() : undefined;
 
   // jsRuntime: shell-ready prefix for running .ts subprocesses. Propagate

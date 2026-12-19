@@ -91,7 +91,7 @@ function codegenTarget(cfg: CodegenFields): { platform: string; arch: string } {
           : cfg.os === "freebsd"
             ? "freebsd"
             : "linux";
-  const arch = cfg.x64 ? "x64" : "arm64";
+  const arch = cfg.x64 ? "x64" : cfg.ppc64 ? "ppc64" : "arm64";
   return { platform, arch };
 }
 
@@ -128,8 +128,16 @@ export function registerCodegenRules(n: Ninja, cfg: CodegenFields): void {
     description: "gen $desc",
     restat: true,
   });
+  // $BUN_PREBUILT_CODEGEN: no bun runs on this host yet (a new port). Take
+  // what these generators write from a tree generated elsewhere with
+  // `--mode=codegen` for this target; `true $args` only keeps the edge's
+  // variables in use.
+  const prebuiltCodegen = process.env.BUN_PREBUILT_CODEGEN;
   n.rule("codegen_bun", {
-    command: codegenCommand(bun),
+    command:
+      prebuiltCodegen !== undefined && prebuiltCodegen !== ""
+        ? `cd $cwd && true $args && ${cfg.jsRuntime} ${q(resolve(cfg.cwd, "scripts", "build", "prebuilt-codegen.ts"))} ${q(resolve(cfg.cwd, prebuiltCodegen))} ${q(cfg.buildDir)} $out`
+        : codegenCommand(bun),
     description: "gen $desc",
     restat: true,
   });

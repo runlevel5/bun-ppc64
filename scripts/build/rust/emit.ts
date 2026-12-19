@@ -52,7 +52,12 @@ export function registerRustUnitRules(n: Ninja, cfg: Config): void {
   const q = (p: string) => quote(p, hostWin);
   // run.ts runs under Bun whatever runs configure: it starts once per edge along a dependency chain ~30 crates
   // deep, so runtime startup is on the critical path (bun: ~20 ms, node: ~80 ms).
-  const run = `${q(cfg.bun)} ${q(runScript)}`;
+  // With prebuilt codegen there is no bun on this host (see codegen.ts): the runtime that runs configure runs it.
+  const prebuiltCodegen = process.env.BUN_PREBUILT_CODEGEN;
+  const run =
+    prebuiltCodegen !== undefined && prebuiltCodegen !== ""
+      ? `${cfg.jsRuntime} ${q(runScript)}`
+      : `${q(cfg.bun)} ${q(runScript)}`;
 
   // Depfiles: run.ts rewrites rustc's dep-info (all emitted artifacts as targets, `# env-dep` comments) into the
   // edge's depfile with just this edge's outputs. deps=gcc moves it into .ninja_deps. The depfile is named per edge
