@@ -1,0 +1,68 @@
+From 58a80a8ec933fc4c4709b327449d10f34f225de2 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Trung=20L=C3=AA?= <8@tle.id.au>
+Date: Mon, 21 Dec 2026 12:52:39 +1100
+Subject: [PATCH 27/29] PPC64: the page of an instance, the generator of a leaf
+ step and the caller that a sample finds
+
+---
+ Source/JavaScriptCore/aot/codegen/AOTSavedFrameEmitter.cpp     | 2 +-
+ Source/JavaScriptCore/aot/runtime/AOTCompiledFrameIterator.cpp | 2 +-
+ Source/JavaScriptCore/aot/runtime/AOTInstanceLayout.h          | 2 +-
+ Source/JavaScriptCore/aot/tests/AOTStubTestSupport.h           | 2 +-
+ 4 files changed, 4 insertions(+), 4 deletions(-)
+
+diff --git a/Source/JavaScriptCore/aot/codegen/AOTSavedFrameEmitter.cpp b/Source/JavaScriptCore/aot/codegen/AOTSavedFrameEmitter.cpp
+index b2c4c743bb..4823910c23 100644
+--- a/Source/JavaScriptCore/aot/codegen/AOTSavedFrameEmitter.cpp
++++ b/Source/JavaScriptCore/aot/codegen/AOTSavedFrameEmitter.cpp
+@@ -2901,7 +2901,7 @@ static void emitStepOfGeneratorInLine(CCallHelpers& jit, StubCalls& stubCalls, S
+     hasLeafStep.link(&jit);
+     jit.zeroExtend32ToWord(leafStep, address);
+     jit.add64(CCallHelpers::Address(instanceGPR, AOT_INSTANCE_OFFSET(image.code)), address);
+-    if (isARM64())
++    if (!isX86_64())
+         jit.move(generator, gprOf(leafStepGeneratorRegister));
+     callsStub.link(&jit);
+     stubCalls.callRegister(jit, address, site);
+diff --git a/Source/JavaScriptCore/aot/runtime/AOTCompiledFrameIterator.cpp b/Source/JavaScriptCore/aot/runtime/AOTCompiledFrameIterator.cpp
+index 7c92fb5424..75d59104bb 100644
+--- a/Source/JavaScriptCore/aot/runtime/AOTCompiledFrameIterator.cpp
++++ b/Source/JavaScriptCore/aot/runtime/AOTCompiledFrameIterator.cpp
+@@ -907,7 +907,7 @@ static SUPPRESS_ASAN SampledTop findTopInCompiledCode(const Image& image, const
+     }
+     auto* record = static_cast<const CallerFrameAndPC*>(registers.framePointer);
+     const void* callReturnAddress = removeReturnAddressSignature(registers.linkRegister);
+-    if (!isARM64())
++    if (isX86_64())
+         callReturnAddress = stack.contains(static_cast<void* const*>(registers.stackPointer)) ? *static_cast<void* const*>(registers.stackPointer) : nullptr;
+     if (!callReturnAddress || callReturnAddress == removeReturnAddressSignature(record->returnPC))
+         return result;
+diff --git a/Source/JavaScriptCore/aot/runtime/AOTInstanceLayout.h b/Source/JavaScriptCore/aot/runtime/AOTInstanceLayout.h
+index 0fc64c79a8..ef898928df 100644
+--- a/Source/JavaScriptCore/aot/runtime/AOTInstanceLayout.h
++++ b/Source/JavaScriptCore/aot/runtime/AOTInstanceLayout.h
+@@ -31,7 +31,7 @@ struct InstanceSizes {
+ static_assert(sizeof(InstanceSizes) == 20 && isImageRecord<InstanceSizes>);
+ 
+ struct InstanceLayout {
+-#if CPU(ARM64) && OS(LINUX)
++#if (CPU(ARM64) || CPU(PPC64)) && OS(LINUX)
+     static constexpr size_t largestPageSize = 64 * KB;
+     static constexpr size_t distanceToPageEdge = 16 * KB;
+ #else
+diff --git a/Source/JavaScriptCore/aot/tests/AOTStubTestSupport.h b/Source/JavaScriptCore/aot/tests/AOTStubTestSupport.h
+index cbae5b95fe..fe6b93a7f6 100644
+--- a/Source/JavaScriptCore/aot/tests/AOTStubTestSupport.h
++++ b/Source/JavaScriptCore/aot/tests/AOTStubTestSupport.h
+@@ -99,7 +99,7 @@ inline bool namesRegister(const StubSignature& signature, Reg reg)
+ inline RegisterSet pinnedRegisters()
+ {
+     RegisterSet pinned { instanceGPR, cellCageBaseGPR, MacroAssembler::stackPointerRegister, GPRInfo::callFrameRegister };
+-#if CPU(ARM64)
++#if CPU(ARM64) || CPU(PPC64)
+     pinned.add(GPRInfo::numberTagRegister, IgnoreVectors);
+     pinned.add(GPRInfo::notCellMaskRegister, IgnoreVectors);
+ #endif
+-- 
+2.56.1
+

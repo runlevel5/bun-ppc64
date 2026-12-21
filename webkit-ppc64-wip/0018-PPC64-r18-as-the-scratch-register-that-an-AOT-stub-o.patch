@@ -1,0 +1,103 @@
+From 8121f48e3e45996799052881f178ac7bdcdee2ef Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Trung=20L=C3=AA?= <8@tle.id.au>
+Date: Mon, 21 Dec 2026 09:34:25 +1100
+Subject: [PATCH 18/29] PPC64: r18 as the scratch register that an AOT stub
+ owns
+
+---
+ .../JavaScriptCore/aot/stubs/AOTStubAssembler.h   | 15 +++++++++++++++
+ .../JavaScriptCore/aot/stubs/AOTStubRegisters.h   |  4 ++++
+ .../JavaScriptCore/aot/stubs/AOTStubsClosures.cpp |  2 ++
+ .../JavaScriptCore/aot/stubs/AOTStubsValues.cpp   |  7 +++++++
+ 4 files changed, 28 insertions(+)
+
+diff --git a/Source/JavaScriptCore/aot/stubs/AOTStubAssembler.h b/Source/JavaScriptCore/aot/stubs/AOTStubAssembler.h
+index 3fed04a03f..db8309d617 100644
+--- a/Source/JavaScriptCore/aot/stubs/AOTStubAssembler.h
++++ b/Source/JavaScriptCore/aot/stubs/AOTStubAssembler.h
+@@ -97,6 +97,20 @@ class OwnedScratchRegister {
+     WTF_MAKE_NONCOPYABLE(OwnedScratchRegister);
+     WTF_FORBID_HEAP_ALLOCATION;
+ public:
++#if CPU(PPC64)
++    explicit OwnedScratchRegister(CCallHelpers&)
++        : m_register(ownedScratchGPR)
++    {
++    }
++
++    // What a caller hands on in r11 is moved to the register that can be owned: whoever hands it further moves it back.
++    OwnedScratchRegister(CCallHelpers& jit, GPRReg handedOn)
++        : m_register(handedOn == registerToHandOn ? ownedScratchGPR : handedOn)
++    {
++        if (handedOn == registerToHandOn)
++            jit.move(handedOn, ownedScratchGPR);
++    }
++#else
+     explicit OwnedScratchRegister(CCallHelpers& jit)
+         : m_register(jit.scratchRegister())
+     {
+@@ -115,6 +129,7 @@ public:
+         m_forbidsAssembler.emplace(jit);
+ #endif
+     }
++#endif
+ 
+ #if CPU(X86_64)
+     static constexpr GPRReg registerToHandOn = CCallHelpers::s_scratchRegister;
+diff --git a/Source/JavaScriptCore/aot/stubs/AOTStubRegisters.h b/Source/JavaScriptCore/aot/stubs/AOTStubRegisters.h
+index 53bf69952f..1f6995daa6 100644
+--- a/Source/JavaScriptCore/aot/stubs/AOTStubRegisters.h
++++ b/Source/JavaScriptCore/aot/stubs/AOTStubRegisters.h
+@@ -59,6 +59,10 @@ static_assert(!(suspensionClobberedGPRs.size() % 2));
+ // r20 is one more such register without a name among the stub registers: with the register of this in the seventh
+ // argument register, a stub that ARM64 gives x4-x7 beside its temporaries is one register short (extraStubGPR).
+ inline constexpr GPRReg extraStubGPR = PPC64Registers::r20;
++// What a stub owns as its scratch register. The MacroAssembler writes r11 in tests, in compares and in stores of constants,
++// so that a stub cannot keep a value there as it keeps one in x16 on ARM64. r18 is saved by whatever enters the engine
++// from C and is given to nothing else in compiled code.
++inline constexpr GPRReg ownedScratchGPR = PPC64Registers::r18;
+ inline constexpr std::array<GPRReg, 8> unsavedCalleeSaveGPRs { PPC64Registers::r24, PPC64Registers::r25, PPC64Registers::r26, PPC64Registers::r27, PPC64Registers::r28, PPC64Registers::r29, PPC64Registers::r30, extraStubGPR };
+ inline constexpr std::array<GPRReg, 4> suspensionClobberedGPRs { PPC64Registers::r14, PPC64Registers::r15, PPC64Registers::r16, PPC64Registers::r17 };
+ inline constexpr std::array<FPRReg, 8> pinnedFPRsInFrameSavingFunctions { PPC64Registers::f14, PPC64Registers::f15, PPC64Registers::f16, PPC64Registers::f17, PPC64Registers::f18, PPC64Registers::f19, PPC64Registers::f20, PPC64Registers::f21 };
+diff --git a/Source/JavaScriptCore/aot/stubs/AOTStubsClosures.cpp b/Source/JavaScriptCore/aot/stubs/AOTStubsClosures.cpp
+index 941556c769..83bb961481 100644
+--- a/Source/JavaScriptCore/aot/stubs/AOTStubsClosures.cpp
++++ b/Source/JavaScriptCore/aot/stubs/AOTStubsClosures.cpp
+@@ -589,6 +589,8 @@ void generateCheckProofOfClosure(StubAssembler& jit)
+     hasOtherNumber.link(&jit);
+     swapHalves();
+     isNoCell.link(&jit);
++    if (words != jit.operand(1))
++        jit.move(words, jit.operand(1));
+     jit.jumpToStub(jit.key().operandRegister() ? checkProofOfKinds().withOperandRegister(value) : checkProofOfKinds());
+ }
+ 
+diff --git a/Source/JavaScriptCore/aot/stubs/AOTStubsValues.cpp b/Source/JavaScriptCore/aot/stubs/AOTStubsValues.cpp
+index e8e1221bae..6caaded03f 100644
+--- a/Source/JavaScriptCore/aot/stubs/AOTStubsValues.cpp
++++ b/Source/JavaScriptCore/aot/stubs/AOTStubsValues.cpp
+@@ -289,6 +289,8 @@ static void stopAtFalseProofOfKinds(StubAssembler& jit, GPRReg value, GPRReg kin
+     jit.move(TrustedImm32(static_cast<int32_t>(std::bit_cast<uint32_t>(word))), scratch);
+     jit.or64(scratch, kindsWithSource);
+ #endif
++    if (kindsWithSource != throwWordGPR)
++        jit.move(kindsWithSource, throwWordGPR);
+     jit.jumpToStub(throwAtSite(ThrowSiteSource::WordInRegister, CallerFrame::HasFrame));
+ }
+ 
+@@ -367,7 +369,12 @@ StubSignature signatureOfCheckProofOfType(StubKey key)
+ void generateCheckProofOfType(StubAssembler& jit)
+ {
+     const GPRReg value = jit.operand(0);
++#if CPU(PPC64)
++    const OwnedScratchRegister ownedWords(jit, jit.operand(1));
++    const GPRReg words = ownedWords;
++#else
+     const GPRReg words = jit.operand(1);
++#endif
+     const GPRReg type = jit.operand(2);
+     JumpList isNotAmongKinds;
+     {
+-- 
+2.56.1
+

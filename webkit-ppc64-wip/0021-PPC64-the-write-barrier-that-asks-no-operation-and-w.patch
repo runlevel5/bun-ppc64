@@ -1,0 +1,104 @@
+From 061962f6ac2118de88878190e3f09218b35f0b74 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Trung=20L=C3=AA?= <8@tle.id.au>
+Date: Mon, 21 Dec 2026 10:21:46 +1100
+Subject: [PATCH 21/29] PPC64: the write barrier that asks no operation, and
+ what testaot expects of calls of operations
+
+---
+ .../aot/stubs/AOTStubAssemblerOperationCalls.cpp            | 1 +
+ Source/JavaScriptCore/aot/stubs/AOTStubsBarriers.cpp        | 6 +-----
+ Source/JavaScriptCore/aot/tests/AOTStubAssemblerTests.cpp   | 5 ++++-
+ Source/JavaScriptCore/aot/tests/AOTStubRunner.h             | 6 ++++++
+ Source/JavaScriptCore/aot/tests/AOTStubRuntimeTests.cpp     | 5 +++++
+ 5 files changed, 17 insertions(+), 6 deletions(-)
+
+diff --git a/Source/JavaScriptCore/aot/stubs/AOTStubAssemblerOperationCalls.cpp b/Source/JavaScriptCore/aot/stubs/AOTStubAssemblerOperationCalls.cpp
+index 00e5a9926a..57110e1291 100644
+--- a/Source/JavaScriptCore/aot/stubs/AOTStubAssemblerOperationCalls.cpp
++++ b/Source/JavaScriptCore/aot/stubs/AOTStubAssemblerOperationCalls.cpp
+@@ -684,6 +684,7 @@ void StubAssembler::emitOperationTailCall(const CalledOperation& operation, Oper
+ #if CPU(PPC64)
+     // A C function needs a linkage area under it, and finds its caller through that area. So there is no jumping
+     // to one out of compiled code: this calls it and returns what it returned.
++    clobberRegister(gprOf(StubRegister::Operation));
+     emitOperationCallSavingNothing(operation, { .returns = OperationCall::Returns::Void, .firstArgument = firstArgument, .checksException = false }, [] { });
+ #else
+     constexpr GPRReg function = gprOf(StubRegister::Operation);
+diff --git a/Source/JavaScriptCore/aot/stubs/AOTStubsBarriers.cpp b/Source/JavaScriptCore/aot/stubs/AOTStubsBarriers.cpp
+index 821fbe0bd7..5effc1182c 100644
+--- a/Source/JavaScriptCore/aot/stubs/AOTStubsBarriers.cpp
++++ b/Source/JavaScriptCore/aot/stubs/AOTStubsBarriers.cpp
+@@ -68,7 +68,7 @@ static void returnIfMarkStackTakes(StubAssembler& jit, GPRReg owner, GPRReg scra
+     jit.addPtr(TrustedImm32(1), Address(scratch));
+     jit.returnToCaller();
+     leftToOperation.link(&jit);
+-#elif CPU(ARM64)
++#else
+     static_assert(MutatorMarkStackLayout::segmentCapacity < 1 << 12, "The capacity is the immediate of one comparison.");
+     const OwnedScratchRegister ownedScratch(jit);
+     const GPRReg top = ownedScratch;
+@@ -91,10 +91,6 @@ static void returnIfMarkStackTakes(StubAssembler& jit, GPRReg owner, GPRReg scra
+     jit.addPtr(TrustedImm32(1), Address(scratch));
+     jit.returnToCaller();
+     leftToOperation.link(&jit);
+-#else
+-    UNUSED_PARAM(jit);
+-    UNUSED_PARAM(owner);
+-    UNUSED_PARAM(scratch);
+ #endif
+ }
+ 
+diff --git a/Source/JavaScriptCore/aot/tests/AOTStubAssemblerTests.cpp b/Source/JavaScriptCore/aot/tests/AOTStubAssemblerTests.cpp
+index 6d8fe3bdfb..abd6841175 100644
+--- a/Source/JavaScriptCore/aot/tests/AOTStubAssemblerTests.cpp
++++ b/Source/JavaScriptCore/aot/tests/AOTStubAssemblerTests.cpp
+@@ -343,7 +343,10 @@ static void checkRecordedCalls(StubKey plain, StubRegister scratch)
+     AOT_TEST_CHECK(operationCall.entriesUsed.get(indexOf(calledOperation)));
+     AOT_TEST_CHECK(operationCall.operationsCalled.get(indexOf(calledOperation)));
+     AOT_TEST_CHECK(!operationCall.hasUnknownEffects && operationCall.leavesStubs);
+-    AOT_TEST_CHECK(operationCall.clobberedByCallees == RegisterSet::registersToSaveForCCall(RegisterSet::allScalarRegisters()));
++    RegisterSet lostToOperation = RegisterSet::registersToSaveForCCall(RegisterSet::allScalarRegisters());
++    // On PPC64 the front-end stub of an operation does not keep the callee-saved registers that compiled code does not save.
++    lostToOperation.merge(unsavedCalleeSaves());
++    AOT_TEST_CHECK(operationCall.clobberedByCallees == lostToOperation);
+ 
+     StubRecording pointerLoad = recordStubBody(plain, [&](StubAssembler& jit) { jit.loadRuntimePointer(calledOperation, jit.allocateScratch(scratch)); });
+     AOT_TEST_CHECK(pointerLoad.entriesUsed.get(indexOf(calledOperation)));
+diff --git a/Source/JavaScriptCore/aot/tests/AOTStubRunner.h b/Source/JavaScriptCore/aot/tests/AOTStubRunner.h
+index e8d948d8eb..b4d8ad38bf 100644
+--- a/Source/JavaScriptCore/aot/tests/AOTStubRunner.h
++++ b/Source/JavaScriptCore/aot/tests/AOTStubRunner.h
+@@ -498,7 +498,13 @@ inline void StubRunner::emitStubCall(CCallHelpers& jit, const StubSignature& sig
+             if (containsRegister(RegisterSet::macroClobberedGPRs(), signature.operands[i]))
+                 jit.load64(environmentSlot(OBJECT_OFFSETOF(StubEnvironment, operands), i), signature.operands[i].gpr());
+         }
++#if CPU(PPC64)
++        // The call of a register goes through r12, which may hold the immediate. Compiled code calls a stub with one bl.
++        jit.m_assembler.mtctr(*addressOfStub);
++        jit.m_assembler.bctrl();
++#else
+         jit.call(*addressOfStub, JITThunkPtrTag);
++#endif
+     } else
+         jit.call(environmentSlot(OBJECT_OFFSETOF(StubEnvironment, stub)), JITThunkPtrTag);
+ 
+diff --git a/Source/JavaScriptCore/aot/tests/AOTStubRuntimeTests.cpp b/Source/JavaScriptCore/aot/tests/AOTStubRuntimeTests.cpp
+index a604c0ed7e..1a5a3d3425 100644
+--- a/Source/JavaScriptCore/aot/tests/AOTStubRuntimeTests.cpp
++++ b/Source/JavaScriptCore/aot/tests/AOTStubRuntimeTests.cpp
+@@ -2050,7 +2050,12 @@ static void testInstructionsOfOperationCall()
+ static void testFramesOfSlowPathsHaveNoWordThatNobodyWrote()
+ {
+     constexpr Entry operation = Entry::operationAOTValueAdd;
++#if CPU(PPC64)
++    // The linkage area of ELFv2 holds two words that only the callee writes, if it writes them: where it saves CR and LR.
++    constexpr uint64_t wordsThatAlignFrame = 3;
++#else
+     constexpr uint64_t wordsThatAlignFrame = 1;
++#endif
+     WTF::Vector<StubKey> heads;
+     for (uint8_t form = 0; form < std::size(preservingCallShapes); ++form) {
+         if (preservingCallShapes[form].returns != OperationCall::Returns::Double)
+-- 
+2.56.1
+

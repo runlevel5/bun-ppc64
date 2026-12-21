@@ -1,0 +1,29 @@
+From ad1278c8f90a87696c3d78d40988f45ec2697f8d Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Trung=20L=C3=AA?= <8@tle.id.au>
+Date: Mon, 21 Dec 2026 06:41:40 +1100
+Subject: [PATCH 16/29] PPC64: the caller of stubs in testaot saves the stub
+ temporaries
+
+---
+ Source/JavaScriptCore/aot/tests/AOTStubRunner.h | 5 +++++
+ 1 file changed, 5 insertions(+)
+
+diff --git a/Source/JavaScriptCore/aot/tests/AOTStubRunner.h b/Source/JavaScriptCore/aot/tests/AOTStubRunner.h
+index e5ddfd143e..1f9e55d9e3 100644
+--- a/Source/JavaScriptCore/aot/tests/AOTStubRunner.h
++++ b/Source/JavaScriptCore/aot/tests/AOTStubRunner.h
+@@ -527,6 +527,11 @@ inline MacroAssemblerCodeRef<JSEntryPtrTag> StubRunner::compileStubCaller(const
+         else
+             savedNumbers.append(reg.fpr());
+     });
++    // On PPC64 the stub temporaries are registers that a C function keeps and that the engine never saves, as it never uses them.
++    for (GPRReg reg : unsavedCalleeSaveGPRs) {
++        if (!savedRegisters.contains(reg))
++            savedRegisters.append(reg);
++    }
+     AOT_TEST_CHECK(savedRegisters.contains(instanceGPR) && savedRegisters.contains(cellCageBaseGPR));
+     auto slotOf = [](size_t index) {
+         return CCallHelpers::Address(GPRInfo::callFrameRegister, -static_cast<int32_t>((index + 1) * sizeof(CPURegister)));
+-- 
+2.56.1
+

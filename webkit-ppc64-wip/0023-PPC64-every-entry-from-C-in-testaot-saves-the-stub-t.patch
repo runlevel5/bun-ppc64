@@ -1,0 +1,45 @@
+From 1ff142413ba4b99f3c7e796587af5de38343b70e Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Trung=20L=C3=AA?= <8@tle.id.au>
+Date: Mon, 21 Dec 2026 11:43:15 +1100
+Subject: [PATCH 23/29] PPC64: every entry from C in testaot saves the stub
+ temporaries
+
+---
+ Source/JavaScriptCore/aot/tests/AOTCoroutineJobTests.cpp | 5 +++++
+ Source/JavaScriptCore/aot/tests/AOTStubTests.cpp         | 4 ++++
+ 2 files changed, 9 insertions(+)
+
+diff --git a/Source/JavaScriptCore/aot/tests/AOTCoroutineJobTests.cpp b/Source/JavaScriptCore/aot/tests/AOTCoroutineJobTests.cpp
+index 6f9305b084..9dc9261b97 100644
+--- a/Source/JavaScriptCore/aot/tests/AOTCoroutineJobTests.cpp
++++ b/Source/JavaScriptCore/aot/tests/AOTCoroutineJobTests.cpp
+@@ -247,6 +247,11 @@ static Vector<GPRReg> calleeSavedGPRs()
+         if (reg.isGPR())
+             registers.append(reg.gpr());
+     });
++    // On PPC64 the stub temporaries are registers that a C function keeps and that the engine never saves.
++    for (GPRReg reg : unsavedCalleeSaveGPRs) {
++        if (!registers.contains(reg))
++            registers.append(reg);
++    }
+     AOT_TEST_CHECK(registers.contains(instanceGPR));
+     return registers;
+ }
+diff --git a/Source/JavaScriptCore/aot/tests/AOTStubTests.cpp b/Source/JavaScriptCore/aot/tests/AOTStubTests.cpp
+index 29230b6c88..952022299f 100644
+--- a/Source/JavaScriptCore/aot/tests/AOTStubTests.cpp
++++ b/Source/JavaScriptCore/aot/tests/AOTStubTests.cpp
+@@ -896,6 +896,10 @@ static RegistersAtSite callStubAtSite(StubRunner& runner, StubKey key)
+         if (reg.isGPR())
+             savedRegisters.append(reg.gpr());
+     });
++    for (GPRReg reg : unsavedCalleeSaveGPRs) {
++        if (!savedRegisters.contains(reg))
++            savedRegisters.append(reg);
++    }
+     auto slotOf = [](size_t index) {
+         return CCallHelpers::Address(GPRInfo::callFrameRegister, -static_cast<int32_t>((index + 1) * sizeof(CPURegister)));
+     };
+-- 
+2.56.1
+

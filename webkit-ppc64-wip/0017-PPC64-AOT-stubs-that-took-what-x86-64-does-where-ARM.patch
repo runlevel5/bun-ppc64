@@ -1,0 +1,244 @@
+From e693445ea855e5f87ac64f75cf8bdc514550d5ef Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Trung=20L=C3=AA?= <8@tle.id.au>
+Date: Mon, 21 Dec 2026 06:52:24 +1100
+Subject: [PATCH 17/29] PPC64: AOT stubs that took what x86-64 does where ARM64
+ differs
+
+The link register where a return address is read or set, steps that only
+ARM64 took and PPC64 needs as well, a reservation at an offset, an index
+that is not extended, a comparison of signed bytes, the encoding of bl,
+the mark behind a delegating call, and pairs on the stack.
+---
+ .../aot/stubs/AOTSavedCodeAddresses.cpp       |  4 ++++
+ .../aot/stubs/AOTStubsArrayCallbacks.cpp      |  3 +++
+ .../aot/stubs/AOTStubsCallFrames.cpp          |  2 ++
+ .../aot/stubs/AOTStubsCalls.cpp               |  4 ++++
+ .../aot/stubs/AOTStubsConstants.cpp           | 17 +++++++++++++--
+ .../aot/stubs/AOTStubsCoroutineSuspension.cpp | 21 ++++++++++++++++++-
+ .../aot/stubs/AOTStubsCoroutines.h            |  4 ++++
+ .../aot/stubs/AOTStubsKeyedAccess.cpp         |  4 ++--
+ .../aot/stubs/AOTStubsPropertyMethodCalls.cpp |  2 +-
+ .../aot/stubs/AOTStubsPropertyProbes.cpp      |  6 +++++-
+ .../stubs/AOTStubsPropertyReadHandlers.cpp    |  5 +++++
+ 11 files changed, 65 insertions(+), 7 deletions(-)
+
+diff --git a/Source/JavaScriptCore/aot/stubs/AOTSavedCodeAddresses.cpp b/Source/JavaScriptCore/aot/stubs/AOTSavedCodeAddresses.cpp
+index 8f9781e076..6087e88cba 100644
+--- a/Source/JavaScriptCore/aot/stubs/AOTSavedCodeAddresses.cpp
++++ b/Source/JavaScriptCore/aot/stubs/AOTSavedCodeAddresses.cpp
+@@ -32,6 +32,10 @@ CCallHelpers::Jump emitBranchOnCallerReturnAddress(CCallHelpers& jit, CCallHelpe
+ #if CPU(ARM64)
+     jit.loadPtr(ReturnAddressWord::ofStub(kind), scratch);
+     return jit.branchPtr(condition, CCallHelpers::linkRegister, scratch);
++#elif CPU(PPC64)
++    jit.loadPtr(ReturnAddressWord::ofStub(kind), scratch);
++    jit.m_assembler.mflr(PPC64Registers::r0);
++    return jit.branchPtr(condition, PPC64Registers::r0, scratch);
+ #else
+     jit.loadPtr(CCallHelpers::Address(CCallHelpers::stackPointerRegister), scratch);
+     return jit.branchPtr(condition, scratch, ReturnAddressWord::ofStub(kind));
+diff --git a/Source/JavaScriptCore/aot/stubs/AOTStubsArrayCallbacks.cpp b/Source/JavaScriptCore/aot/stubs/AOTStubsArrayCallbacks.cpp
+index 969c2cee55..67350ff4d2 100644
+--- a/Source/JavaScriptCore/aot/stubs/AOTStubsArrayCallbacks.cpp
++++ b/Source/JavaScriptCore/aot/stubs/AOTStubsArrayCallbacks.cpp
+@@ -333,6 +333,9 @@ static void loadValue(StubAssembler& jit, const CallbackRegisters& registers, El
+     if (elements == Elements::FieldsByStructure) {
+ #if CPU(X86_64)
+         const GPRReg storage = scratchOfLoad;
++#elif CPU(PPC64)
++        // Not r11, which the test of the place writes in front of the choice.
++        const GPRReg storage = CCallHelpers::memoryTempRegister;
+ #else
+         const OwnedScratchRegister ownedScratch(jit);
+         const GPRReg storage = ownedScratch;
+diff --git a/Source/JavaScriptCore/aot/stubs/AOTStubsCallFrames.cpp b/Source/JavaScriptCore/aot/stubs/AOTStubsCallFrames.cpp
+index bfbac34332..782f30a07b 100644
+--- a/Source/JavaScriptCore/aot/stubs/AOTStubsCallFrames.cpp
++++ b/Source/JavaScriptCore/aot/stubs/AOTStubsCallFrames.cpp
+@@ -173,6 +173,8 @@ Jump emitMoveStackWordsKeepingReturnAddress(CCallHelpers& jit, unsigned numberOf
+     Jump isNewListFrame = jit.branchTestPtr(CCallHelpers::Zero, listReturnAddressGPR);
+ #if CPU(X86_64)
+     jit.push(listReturnAddressGPR);
++#elif CPU(PPC64)
++    jit.m_assembler.mtlr(listReturnAddressGPR);
+ #elif !ENABLE(RETURN_ADDRESS_SIGNING)
+     jit.move(listReturnAddressGPR, CCallHelpers::linkRegister);
+ #endif
+diff --git a/Source/JavaScriptCore/aot/stubs/AOTStubsCalls.cpp b/Source/JavaScriptCore/aot/stubs/AOTStubsCalls.cpp
+index 084eec8304..c6f10eb0d0 100644
+--- a/Source/JavaScriptCore/aot/stubs/AOTStubsCalls.cpp
++++ b/Source/JavaScriptCore/aot/stubs/AOTStubsCalls.cpp
+@@ -1292,6 +1292,10 @@ static void emitReplaceAdapterFrame(StubAssembler& jit, GPRReg target, Label ret
+ #else
+     jit.branchPtr(CCallHelpers::NotEqual, word, Address(adapter, CallFrame::returnPCOffset())).linkTo(callsTarget, &jit);
+ #endif
++#if CPU(PPC64)
++    // The target returns for the adapter: its return address, which the word equals here, is the link register.
++    jit.m_assembler.mtlr(word);
++#endif
+ 
+     jit.loadPtr(Address(adapter, CallFrame::callerFrameOffset()), fp);
+     emitStoreCodeOwner(jit, word);
+diff --git a/Source/JavaScriptCore/aot/stubs/AOTStubsConstants.cpp b/Source/JavaScriptCore/aot/stubs/AOTStubsConstants.cpp
+index 8a1af7907d..519d37f9bb 100644
+--- a/Source/JavaScriptCore/aot/stubs/AOTStubsConstants.cpp
++++ b/Source/JavaScriptCore/aot/stubs/AOTStubsConstants.cpp
+@@ -110,11 +110,19 @@ static void lockUnlessLocked(StubAssembler& jit, Address lock, GPRReg scratch, J
+     const OwnedScratchRegister ownedScratch(jit);
+     const GPRReg one = ownedScratch;
+     RELEASE_ASSERT(noOverlap(lock.base, scratch, one));
++#if CPU(PPC64)
++    // A load or store with reservation takes no offset: the address of the word goes into r12.
++    RELEASE_ASSERT(noOverlap(CCallHelpers::memoryTempRegister, lock.base, scratch, one));
++    jit.addPtr(TrustedImm32(lock.offset), lock.base, CCallHelpers::memoryTempRegister);
++    const Address word(CCallHelpers::memoryTempRegister);
++#else
++    const Address word = lock;
++#endif
+     Label again = jit.label();
+-    jit.loadLinkAcq32(lock, scratch);
++    jit.loadLinkAcq32(word, scratch);
+     isLocked.append(jit.branchTest32(CCallHelpers::NonZero, scratch));
+     jit.move(TrustedImm32(1), one);
+-    jit.storeCond32(one, lock, scratch);
++    jit.storeCond32(one, word, scratch);
+     jit.branchTest32(CCallHelpers::NonZero, scratch).linkTo(again, &jit);
+ #endif
+ }
+@@ -615,6 +623,11 @@ void generateCreateConstantAtSite(StubAssembler& jit)
+     });
+ #if CPU(ARM64)
+     jit.add64(TrustedImm32(sizeof(uint32_t)), CCallHelpers::linkRegister);
++#elif CPU(PPC64)
++    // Through r12: r0 as the base of an addition reads as zero.
++    jit.m_assembler.mflr(CCallHelpers::memoryTempRegister);
++    jit.m_assembler.addi(CCallHelpers::memoryTempRegister, CCallHelpers::memoryTempRegister, sizeof(uint32_t));
++    jit.m_assembler.mtlr(CCallHelpers::memoryTempRegister);
+ #endif
+     jit.returnToCaller();
+ }
+diff --git a/Source/JavaScriptCore/aot/stubs/AOTStubsCoroutineSuspension.cpp b/Source/JavaScriptCore/aot/stubs/AOTStubsCoroutineSuspension.cpp
+index 727ff1b532..b0cea6abce 100644
+--- a/Source/JavaScriptCore/aot/stubs/AOTStubsCoroutineSuspension.cpp
++++ b/Source/JavaScriptCore/aot/stubs/AOTStubsCoroutineSuspension.cpp
+@@ -168,7 +168,26 @@ static void emitBranchUnlessCallIsAwaited(StubAssembler& jit, ReturnAddressToLoo
+     jit.load32SignedExtendTo64(returnAddress.at(offsetOfDisplacement), scratch);
+     jit.getEffectiveAddress(BaseIndex(returnAddress.gpr(), scratch, CCallHelpers::TimesOne, offsetAfterCall + static_cast<int32_t>(sizeOfHeadOfAwaitStub)), scratch);
+     otherwise.append(jit.branchPtr(CCallHelpers::NotEqual, scratch, awaitStub));
+-#elif CPU(ARM64) || CPU(PPC64)
++#elif CPU(PPC64)
++    // bl: opcode 18 with LK, and the distance in bytes in the 24 bits above the two low ones. Taking four bytes off
++    // the instruction of one site gives, once its opcode is put back, that of the site behind it.
++    RELEASE_ASSERT(!sizeOfHeadOfAwaitStub);
++    constexpr int32_t branchWithLink = 0x48000001;
++    constexpr int32_t displacementMask = 0x03fffffc;
++    JumpList isAwaited;
++    static_assert(ReturnAddressToLookAt::distanceFromRegister < 4);
++    jit.sub64(awaitStub, returnAddress.gpr(), scratch);
++    for (int32_t offset : { 4, 8 }) {
++        jit.sub32(TrustedImm32(4), scratch);
++        jit.and32(TrustedImm32(displacementMask), scratch);
++        jit.or32(TrustedImm32(branchWithLink), scratch);
++        if (offset == 4)
++            isAwaited.append(jit.branch32(CCallHelpers::Equal, scratch, returnAddress.at(offset)));
++        else
++            otherwise.append(jit.branch32(CCallHelpers::NotEqual, scratch, returnAddress.at(offset)));
++    }
++    isAwaited.link(&jit);
++#elif CPU(ARM64)
+     RELEASE_ASSERT(!sizeOfHeadOfAwaitStub);
+     constexpr int32_t branchWithLink = static_cast<int32_t>(0x94000000u);
+     constexpr int32_t displacementMask = 0x3ffffff;
+diff --git a/Source/JavaScriptCore/aot/stubs/AOTStubsCoroutines.h b/Source/JavaScriptCore/aot/stubs/AOTStubsCoroutines.h
+index 14b4c89d99..d5d3690363 100644
+--- a/Source/JavaScriptCore/aot/stubs/AOTStubsCoroutines.h
++++ b/Source/JavaScriptCore/aot/stubs/AOTStubsCoroutines.h
+@@ -93,6 +93,10 @@ inline constexpr std::array<uint8_t, 4> leaveFunctionIfCarryIsSet { 0x73, 0x02,
+ inline constexpr std::array<uint8_t, 4> headOfDelegationMark { 0x0f, 0x1f, 0x84, 0x00 };
+ inline constexpr int32_t delegationMark = 0x64656c67;
+ inline constexpr ptrdiff_t offsetOfDelegationMark = sizeof(headOfDelegationMark);
++#elif CPU(PPC64)
++// li r0, 0x6c67: it runs behind the call, and writes what holds nothing.
++inline constexpr int32_t delegationMark = 0x38006c67;
++inline constexpr ptrdiff_t offsetOfDelegationMark = 0;
+ #else
+ inline constexpr int32_t delegationMark = static_cast<int32_t>(0xd2800000u | 0x6c67u << 5 | 31u);
+ inline constexpr ptrdiff_t offsetOfDelegationMark = 0;
+diff --git a/Source/JavaScriptCore/aot/stubs/AOTStubsKeyedAccess.cpp b/Source/JavaScriptCore/aot/stubs/AOTStubsKeyedAccess.cpp
+index 953c7e15e2..dc675b929e 100644
+--- a/Source/JavaScriptCore/aot/stubs/AOTStubsKeyedAccess.cpp
++++ b/Source/JavaScriptCore/aot/stubs/AOTStubsKeyedAccess.cpp
+@@ -132,7 +132,7 @@ void callLeafLookup(StubAssembler& jit, Entry entry, GPRReg second, std::optiona
+ 
+     const GPRReg key = jit.operand(1);
+     jit.emitFunctionPrologue();
+-#if CPU(ARM64)
++#if CPU(ARM64) || CPU(PPC64)
+     jit.pushPair(base, key);
+     if (value)
+         jit.pushPair(*value, *value);
+@@ -145,7 +145,7 @@ void callLeafLookup(StubAssembler& jit, Entry entry, GPRReg second, std::optiona
+     }
+ #endif
+     emitLeafLookupCall(jit, entry, base, second, value);
+-#if CPU(ARM64)
++#if CPU(ARM64) || CPU(PPC64)
+     if (value)
+         jit.popPair(*value, jit.reuseScratch(StubRegister::A3));
+     jit.popPair(baseAfterCall, key);
+diff --git a/Source/JavaScriptCore/aot/stubs/AOTStubsPropertyMethodCalls.cpp b/Source/JavaScriptCore/aot/stubs/AOTStubsPropertyMethodCalls.cpp
+index 919c5df62a..13f80bd720 100644
+--- a/Source/JavaScriptCore/aot/stubs/AOTStubsPropertyMethodCalls.cpp
++++ b/Source/JavaScriptCore/aot/stubs/AOTStubsPropertyMethodCalls.cpp
+@@ -40,7 +40,7 @@ static void emitCallMethodById(StubAssembler& jit, unsigned lentArguments)
+     const GPRReg name = jit.immediate();
+     const GPRReg key = registers.word;
+     const GPRReg place = registers.scratch;
+-#if CPU(ARM64)
++#if CPU(ARM64) || CPU(PPC64)
+     const GPRReg spare = jit.allocateScratch(StubRegister::T14);
+     const GPRReg secondSpare = jit.allocateScratch(StubRegister::T15);
+ #else
+diff --git a/Source/JavaScriptCore/aot/stubs/AOTStubsPropertyProbes.cpp b/Source/JavaScriptCore/aot/stubs/AOTStubsPropertyProbes.cpp
+index 119f041f66..f2ca372452 100644
+--- a/Source/JavaScriptCore/aot/stubs/AOTStubsPropertyProbes.cpp
++++ b/Source/JavaScriptCore/aot/stubs/AOTStubsPropertyProbes.cpp
+@@ -1425,6 +1425,10 @@ void loadOwnInlineValue(StubAssembler& jit, GPRReg object, GPRReg cell, GPRReg r
+ #if CPU(X86_64)
+     jit.zeroExtend32ToWord(cell, cell);
+     jit.load64(BaseIndex(object, cell, CCallHelpers::TimesEight), result);
++#elif CPU(PPC64)
++    // No address extends its index: the low half goes through r12, and the cell stays as it is.
++    jit.zeroExtend32ToWord(cell, CCallHelpers::memoryTempRegister);
++    jit.load64(BaseIndex(object, CCallHelpers::memoryTempRegister, CCallHelpers::TimesEight), result);
+ #else
+     jit.load64(BaseIndex(object, cell, CCallHelpers::TimesEight, 0, CCallHelpers::Extend::ZExt32), result);
+ #endif
+@@ -1853,7 +1857,7 @@ void findHashedSlot(StubAssembler& jit, SlotAccess access, const HashedProbeRegi
+     for (unsigned way = 0; way < HashedSlot::ways; ++way) {
+         if (way)
+             jit.xor32(TrustedImm32(HashedSlot::offsetOfWay(0, way) ^ HashedSlot::offsetOfWay(0, way - 1)), r.entry);
+-#if CPU(ARM64)
++#if !CPU(X86_64)
+         jit.add64(r.scratch, r.entry, r.header);
+ #endif
+         Jump hasOtherKey = jit.branchPtr(CCallHelpers::NotEqual, inEntry(HashedSlot::offsetOfKey()), r.uid);
+diff --git a/Source/JavaScriptCore/aot/stubs/AOTStubsPropertyReadHandlers.cpp b/Source/JavaScriptCore/aot/stubs/AOTStubsPropertyReadHandlers.cpp
+index e09ee12530..13ac3aa7dc 100644
+--- a/Source/JavaScriptCore/aot/stubs/AOTStubsPropertyReadHandlers.cpp
++++ b/Source/JavaScriptCore/aot/stubs/AOTStubsPropertyReadHandlers.cpp
+@@ -614,6 +614,11 @@ void generateThroughProxy(StubAssembler& jit)
+         };
+         const bool entersClosure = isX86_64() && jit.options().hasOneInstance;
+         auto branchIfClosureTakesArguments = [&](CCallHelpers::RelationalCondition condition, ptrdiff_t offsetOfWord) {
++#if CPU(PPC64)
++            // A comparison of bytes reads them without their sign: this one is of signed bytes.
++            jit.load8SignedExtendTo32(Address(R0, offsetOfWord + ClosureWord::topByteShift / 8), CCallHelpers::memoryTempRegister);
++            return jit.branch32(condition, CCallHelpers::memoryTempRegister, TrustedImm32(ClosureWord::minTopByteOfCalleeTaking(entersClosure ? operations.numberOfArguments : ClosureWord::maxNumberOfParameters)));
++#endif
+             return jit.branch8(condition, Address(R0, offsetOfWord + ClosureWord::topByteShift / 8), TrustedImm32(ClosureWord::minTopByteOfCalleeTaking(entersClosure ? operations.numberOfArguments : ClosureWord::maxNumberOfParameters)));
+         };
+         auto enterClosure = [&](ptrdiff_t offsetOfWord) {
+-- 
+2.56.1
+

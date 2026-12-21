@@ -1,0 +1,68 @@
+From ea6dc46a21d5c79653ef8cbcd53d8826337ca8aa Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Trung=20L=C3=AA?= <8@tle.id.au>
+Date: Mon, 21 Dec 2026 11:03:21 +1100
+Subject: [PATCH 22/29] PPC64: an immediate or an offset that needs a register
+ does not take the one that holds the word
+
+---
+ .../assembler/MacroAssemblerPPC64.h           | 23 ++++++++++++-------
+ 1 file changed, 15 insertions(+), 8 deletions(-)
+
+diff --git a/Source/JavaScriptCore/assembler/MacroAssemblerPPC64.h b/Source/JavaScriptCore/assembler/MacroAssemblerPPC64.h
+index 6dd645ad20..66c663581b 100644
+--- a/Source/JavaScriptCore/assembler/MacroAssemblerPPC64.h
++++ b/Source/JavaScriptCore/assembler/MacroAssemblerPPC64.h
+@@ -368,8 +368,11 @@ public:
+         }
+         // Sign-extend the immediate: move(TrustedImm32) zero-extends, which
+         // would turn a negative addend into +2^32.
+-        moveImmToScratch(int64_t(imm.m_value), dataTempRegister);
+-        m_assembler.add(dest, src, dataTempRegister);
++        // The forms that add to memory hold the loaded word in r11: the immediate then goes through r0,
++        // which is an ordinary register as an operand of add.
++        RegisterID immediate = src == dataTempRegister ? PPC64Registers::r0 : dataTempRegister;
++        moveImmToScratch(int64_t(imm.m_value), immediate);
++        m_assembler.add(dest, src, immediate);
+     }
+ 
+     // subf RT, RA, RB computes RB - RA: the operand order is reversed.
+@@ -456,8 +459,9 @@ public:
+             return;
+         }
+         // Sign-extended, as in add64.
+-        moveImmToScratch(int64_t(imm.m_value), dataTempRegister);
+-        m_assembler.subf(dest, dataTempRegister, src);
++        RegisterID immediate = src == dataTempRegister ? PPC64Registers::r0 : dataTempRegister;
++        moveImmToScratch(int64_t(imm.m_value), immediate);
++        m_assembler.subf(dest, immediate, src);
+     }
+ 
+     // ld/std are DS-form: the displacement must be a multiple of 4. Other
+@@ -598,8 +602,10 @@ public:
+             return { scratch, int16_t(address.offset) };
+         // Large offset: materialize and add. (An addis high-adjust would
+         // overflow int16 for offsets >= 0x7FFF8000.)
+-        moveImmToScratch(int64_t(address.offset), dataTempRegister);
+-        m_assembler.add(scratch, scratch, dataTempRegister);
++        // Through r0, an ordinary register as an operand of add: who stores an immediate or
++        // transfers a word holds that in r11 while the address is resolved.
++        moveImmToScratch(int64_t(address.offset), PPC64Registers::r0);
++        m_assembler.add(scratch, scratch, PPC64Registers::r0);
+         return { scratch, 0 };
+     }
+ 
+@@ -766,8 +772,9 @@ public:
+         if (isInt16(imm.m_value))
+             m_assembler.addi(dest, src, int16_t(imm.m_value));
+         else {
+-            moveImmToScratch(imm.m_value, dataTempRegister);
+-            m_assembler.add(dest, src, dataTempRegister);
++            RegisterID immediate = src == dataTempRegister ? PPC64Registers::r0 : dataTempRegister;
++            moveImmToScratch(imm.m_value, immediate);
++            m_assembler.add(dest, src, immediate);
+         }
+         zeroExtend32ToWordInternal(dest);
+     }
+-- 
+2.56.1
+

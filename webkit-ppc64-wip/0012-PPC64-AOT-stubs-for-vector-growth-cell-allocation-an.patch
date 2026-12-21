@@ -1,0 +1,207 @@
+From 26b140e2c3e674f9b638cdb385e9d71fadf6be07 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Trung=20L=C3=AA?= <8@tle.id.au>
+Date: Mon, 21 Dec 2026 06:15:29 +1100
+Subject: [PATCH 12/29] PPC64: AOT stubs for vector growth, cell allocation and
+ site caches
+
+---
+ .../aot/stubs/AOTStubHelpersStorage.cpp       | 43 ++++++++++++++++++-
+ .../aot/stubs/AOTStubsAllocation.cpp          | 10 ++---
+ .../aot/stubs/AOTStubsPropertySiteCaches.cpp  | 42 +++++++++++++++---
+ 3 files changed, 81 insertions(+), 14 deletions(-)
+
+diff --git a/Source/JavaScriptCore/aot/stubs/AOTStubHelpersStorage.cpp b/Source/JavaScriptCore/aot/stubs/AOTStubHelpersStorage.cpp
+index a801073f83..e9927339c6 100644
+--- a/Source/JavaScriptCore/aot/stubs/AOTStubHelpersStorage.cpp
++++ b/Source/JavaScriptCore/aot/stubs/AOTStubHelpersStorage.cpp
+@@ -262,7 +262,48 @@ static void loadHoleOf(StubAssembler& jit, GPRReg array, GPRReg hole)
+ static void fillAndCopyByPairs(StubAssembler& jit, const VectorGrowth& growth, GPRReg vectorLength)
+ {
+ #if CPU(PPC64)
+-    AOT_NOT_YET_ON_PPC64();
++    // As on ARM64, with the two words of a pair moved one by one: no instruction moves a pair and steps its base.
++    static_assert(MarkedSpace::sizeStep == 2 * sizeof(EncodedJSValue) && sizeof(IndexingHeader) == sizeof(EncodedJSValue));
++    constexpr int32_t elementSize = sizeof(EncodedJSValue);
++    constexpr int32_t pairSize = 2 * elementSize;
++    const GPRReg butterfly = growth.butterfly;
++    const GPRReg length = growth.length;
++    const GPRReg storage = growth.storage;
++    const GPRReg end = vectorLength;
++    const GPRReg copied = growth.scratch;
++
++    jit.zeroExtend32ToWord(length, length);
++    jit.store32(length, Address(storage, Butterfly::offsetOfPublicLength()));
++    jit.store32(vectorLength, Address(storage, Butterfly::offsetOfVectorLength()));
++
++    Jump isEmpty = jit.branchTest32(CCallHelpers::Zero, length);
++    jit.transfer64(BaseIndex(butterfly, length, CCallHelpers::TimesEight, -elementSize), BaseIndex(storage, length, CCallHelpers::TimesEight, -elementSize));
++    jit.and32(TrustedImm32(~1), length, end);
++    Jump hasNoPair = jit.branchTest32(CCallHelpers::Zero, end);
++    jit.getEffectiveAddress(BaseIndex(storage, end, CCallHelpers::TimesEight), end);
++    jit.move(storage, copied);
++    Label copyNext = jit.label();
++    jit.transfer64(Address(butterfly), Address(copied));
++    jit.transfer64(Address(butterfly, elementSize), Address(copied, elementSize));
++    jit.addPtr(TrustedImm32(pairSize), butterfly);
++    jit.addPtr(TrustedImm32(pairSize), copied);
++    jit.branchPtr(CCallHelpers::Below, copied, end).linkTo(copyNext, &jit);
++    hasNoPair.link(&jit);
++    isEmpty.link(&jit);
++
++    const GPRReg hole = growth.scratch;
++    const GPRReg filled = length;
++    loadHoleOf(jit, growth.array, hole);
++    jit.store64(hole, BaseIndex(storage, length, CCallHelpers::TimesEight));
++    jit.or32(TrustedImm32(1), length);
++    jit.load32(Address(storage, Butterfly::offsetOfVectorLength()), end);
++    jit.getEffectiveAddress(BaseIndex(storage, end, CCallHelpers::TimesEight), end);
++    jit.getEffectiveAddress(BaseIndex(storage, length, CCallHelpers::TimesEight), filled);
++    Label fillNext = jit.label();
++    jit.store64(hole, Address(filled));
++    jit.store64(hole, Address(filled, elementSize));
++    jit.addPtr(TrustedImm32(pairSize), filled);
++    jit.branchPtr(CCallHelpers::Below, filled, end).linkTo(fillNext, &jit);
+ #else
+     static_assert(MarkedSpace::sizeStep == 2 * sizeof(EncodedJSValue) && sizeof(IndexingHeader) == sizeof(EncodedJSValue));
+     constexpr int32_t elementSize = sizeof(EncodedJSValue);
+diff --git a/Source/JavaScriptCore/aot/stubs/AOTStubsAllocation.cpp b/Source/JavaScriptCore/aot/stubs/AOTStubsAllocation.cpp
+index 8dead31470..ea2b8c842c 100644
+--- a/Source/JavaScriptCore/aot/stubs/AOTStubsAllocation.cpp
++++ b/Source/JavaScriptCore/aot/stubs/AOTStubsAllocation.cpp
+@@ -48,7 +48,7 @@ struct AllocationSiteRegisters {
+     GPRReg scratch;
+ };
+ 
+-#if CPU(X86_64)
++#if !CPU(X86_64)
+ // Two zero words, as ARM64 stores its zero register twice.
+ static void storeZeroPair(CCallHelpers& jit, GPRReg base, int32_t offset)
+ {
+@@ -59,7 +59,9 @@ static void storeZeroPair(CCallHelpers& jit, GPRReg base, int32_t offset)
+     jit.store64(TrustedImm32(0), Address(base, offset + 8));
+ #endif
+ }
++#endif
+ 
++#if CPU(X86_64)
+ static void loadChunk(StubAssembler& jit, GPRReg base, int32_t offset, std::optional<GPRReg> index = std::nullopt)
+ {
+     constexpr FPRReg chunk = CCallHelpers::fpTempRegister;
+@@ -184,8 +186,6 @@ static void zeroBehindFirstChunk(StubAssembler& jit, const AllocationSiteRegiste
+         for (unsigned offset = copyChunkBytes; offset < *cellSize; offset += copyChunkBytes) {
+ #if CPU(X86_64)
+             storeChunk(jit, cell, offset);
+-#elif CPU(PPC64)
+-            AOT_NOT_YET_ON_PPC64();
+ #else
+             storeZeroPair(jit, cell, offset);
+ #endif
+@@ -200,8 +200,6 @@ static void zeroBehindFirstChunk(StubAssembler& jit, const AllocationSiteRegiste
+ #if CPU(X86_64)
+     storeChunk(jit, cell, 0, scratch);
+     storeChunk(jit, cell, copyChunkBytes, scratch);
+-#elif CPU(PPC64)
+-    AOT_NOT_YET_ON_PPC64();
+ #else
+     jit.add64(cell, scratch, allocator);
+     storeZeroPair(jit, allocator, 0);
+@@ -223,8 +221,6 @@ static void allocateGrownCell(StubAssembler& jit, const AllocationSiteRegisters&
+ #if CPU(X86_64)
+     jit.moveZeroToDouble(CCallHelpers::fpTempRegister);
+     storeChunk(jit, cell, size);
+-#elif CPU(PPC64)
+-    AOT_NOT_YET_ON_PPC64();
+ #else
+     storeZeroPair(jit, cell, size);
+ #endif
+diff --git a/Source/JavaScriptCore/aot/stubs/AOTStubsPropertySiteCaches.cpp b/Source/JavaScriptCore/aot/stubs/AOTStubsPropertySiteCaches.cpp
+index 449d408a6b..955753abf6 100644
+--- a/Source/JavaScriptCore/aot/stubs/AOTStubsPropertySiteCaches.cpp
++++ b/Source/JavaScriptCore/aot/stubs/AOTStubsPropertySiteCaches.cpp
+@@ -75,7 +75,16 @@ void countSiteCacheMiss(StubAssembler& jit, GPRReg site, GPRReg scratch, JumpLis
+     jit.store16(missesLeft, Address(scratch));
+     isDueForRefill.append(jit.branchTest32(CCallHelpers::NonZero, missesLeft, TrustedImm32(UINT16_MAX + 1)));
+ #elif CPU(PPC64)
+-    AOT_NOT_YET_ON_PPC64();
++    // r12 counts: a test against a mask of more than 16 bits loads that mask into r11.
++    constexpr GPRReg missesLeft = CCallHelpers::memoryTempRegister;
++    jit.urshift64(site, TrustedImm32(SiteCacheState::slotAddressShift), scratch);
++    jit.and64(TrustedImm32(SiteCacheState::offsetMask), scratch);
++    jit.loadPtr(states, missesLeft);
++    jit.add64(missesLeft, scratch);
++    jit.load16(Address(scratch), missesLeft);
++    jit.sub32(TrustedImm32(1), missesLeft);
++    jit.store16(missesLeft, Address(scratch));
++    isDueForRefill.append(jit.branchTest32(CCallHelpers::NonZero, missesLeft, TrustedImm32(UINT16_MAX + 1)));
+ #else
+     static_assert(SiteCacheState::offsetMask == (UINT16_MAX & ~(alignof(Slot) - 1)) >> SiteCacheState::slotAddressShift);
+     jit.zeroExtend16To32(site, scratch);
+@@ -97,7 +106,10 @@ void countMissOfEmptySite(StubAssembler& jit, GPRReg site, GPRReg scratch, JumpL
+     jit.store8(scratch, Address(instanceGPR, offsetOfCounter));
+     isDueForFill.append(jit.branchTest32(CCallHelpers::NonZero, scratch, TrustedImm32(UINT8_MAX + 1)));
+ #elif CPU(PPC64)
+-    AOT_NOT_YET_ON_PPC64();
++    jit.load8(Address(instanceGPR, offsetOfCounter), scratch);
++    jit.add32(TrustedImm32(step), scratch);
++    jit.store8(scratch, Address(instanceGPR, offsetOfCounter));
++    isDueForFill.append(jit.branchTest32(CCallHelpers::NonZero, scratch, TrustedImm32(UINT8_MAX + 1)));
+ #else
+     jit.m_assembler.addb_im(step, offsetOfCounter, instanceGPR);
+     isDueForFill.append(Jump(jit.m_assembler.jCC(X86Assembler::ConditionC)));
+@@ -120,7 +132,13 @@ void countMissOfPlace(StubAssembler& jit, GPRReg distance, GPRReg scratch, JumpL
+     jit.store8(misses, Address(scratch));
+     isSample.append(jit.branchTest32(CCallHelpers::NonZero, misses, TrustedImm32(UINT8_MAX + 1)));
+ #elif CPU(PPC64)
+-    AOT_NOT_YET_ON_PPC64();
++    constexpr GPRReg misses = CCallHelpers::memoryTempRegister;
++    jit.addPtr(instanceGPR, scratch);
++    jit.addPtr(TrustedImm32(static_cast<int32_t>(InstanceLayout::offsetOfMissesOfPlaces)), scratch);
++    jit.load8(Address(scratch), misses);
++    jit.add32(TrustedImm32(step), misses);
++    jit.store8(misses, Address(scratch));
++    isSample.append(jit.branchTest32(CCallHelpers::NonZero, misses, TrustedImm32(UINT8_MAX + 1)));
+ #else
+     jit.m_assembler.addb_im(step, static_cast<int32_t>(InstanceLayout::offsetOfMissesOfPlaces), instanceGPR, scratch, 0);
+     isSample.append(Jump(jit.m_assembler.jCC(X86Assembler::ConditionC)));
+@@ -139,7 +157,13 @@ void goOnWhileSamplesOfPlaceAreLeftOut(StubAssembler& jit, GPRReg scratchOfCount
+     jit.jump().linkTo(isCounted, &jit);
+     isDue.link(&jit);
+ #elif CPU(PPC64)
+-    AOT_NOT_YET_ON_PPC64();
++    constexpr GPRReg leftOut = CCallHelpers::memoryTempRegister;
++    jit.load8(Address(scratchOfCount, 1), leftOut);
++    Jump isDue = jit.branchTest32(CCallHelpers::Zero, leftOut);
++    jit.sub32(TrustedImm32(1), leftOut);
++    jit.store8(leftOut, Address(scratchOfCount, 1));
++    jit.jump().linkTo(isCounted, &jit);
++    isDue.link(&jit);
+ #else
+     jit.m_assembler.subb_im(1, static_cast<int32_t>(InstanceLayout::offsetOfMissesOfPlaces) + 1, instanceGPR, scratchOfCount, 0);
+     Jump(jit.m_assembler.jCC(X86Assembler::ConditionNC)).linkTo(isCounted, &jit);
+@@ -197,7 +221,10 @@ static void loadFromValueSlotAtSite(StubAssembler& jit, const SiteRegisters& reg
+     jit.m_assembler.btw_ir(isOutOfLineBitInHeaderOfSite, header);
+     jit.m_assembler.cmovq_mr(X86Assembler::ConditionC, JSObject::butterflyOffset(), holder, holder);
+ #elif CPU(PPC64)
+-    AOT_NOT_YET_ON_PPC64();
++    jit.moveConditionallyTest64(CCallHelpers::Zero, holder, holder, registers.receiver, holder);
++    jit.loadPtr(Address(holder, JSObject::butterflyOffset()), result);
++    jit.move(CCallHelpers::TrustedImm64(1ull << isOutOfLineBitInHeaderOfSite), CCallHelpers::memoryTempRegister);
++    jit.moveConditionallyTest64(CCallHelpers::NonZero, header, CCallHelpers::memoryTempRegister, result, holder);
+ #elif CPU(ARM64)
+     jit.moveConditionallyTest64(CCallHelpers::Zero, holder, holder, registers.receiver, holder);
+     jit.loadPtr(Address(holder, JSObject::butterflyOffset()), result);
+@@ -850,7 +877,10 @@ static CCallHelpers::Jump countHitOfFurtherAnswer(StubAssembler& jit, [[maybe_un
+     jit.store8(scratch, Address(instanceGPR, offsetOfCounter));
+     return jit.branchTest32(CCallHelpers::NonZero, scratch, TrustedImm32(UINT8_MAX + 1));
+ #elif CPU(PPC64)
+-    AOT_NOT_YET_ON_PPC64();
++    jit.load8(Address(instanceGPR, offsetOfCounter), scratch);
++    jit.add32(TrustedImm32(1), scratch);
++    jit.store8(scratch, Address(instanceGPR, offsetOfCounter));
++    return jit.branchTest32(CCallHelpers::NonZero, scratch, TrustedImm32(UINT8_MAX + 1));
+ #else
+     jit.m_assembler.addb_im(1, offsetOfCounter, instanceGPR);
+     return CCallHelpers::Jump(jit.m_assembler.jCC(X86Assembler::ConditionC));
+-- 
+2.56.1
+

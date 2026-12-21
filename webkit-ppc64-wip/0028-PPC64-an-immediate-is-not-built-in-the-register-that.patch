@@ -1,0 +1,645 @@
+From d97b8bfc640f79be2d1bd7ed46baa928b2a7903c Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Trung=20L=C3=AA?= <8@tle.id.au>
+Date: Mon, 21 Dec 2026 13:19:57 +1100
+Subject: [PATCH 28/29] PPC64: an immediate is not built in the register that
+ holds the operand
+
+Where an operation with an immediate found its operand in the data temporary,
+the immediate overwrote it. The immediate now goes through r0 there, as does
+the large offset of an effective address, and the count of a 32-bit shift of
+an immediate is read before the immediate is built. The immediate that a
+conditional move takes has a clear upper word, as on ARM64 and x86-64.
+
+clearBit64 is new. testmasm runs the tests of clearing bits and of conditional
+moves with an immediate, tests operands in the data temporary, and extends a
+32-bit result by its sign, as ELFv2 has a callee do.
+---
+ .../assembler/MacroAssemblerPPC64.h           | 188 +++++++++++-------
+ Source/JavaScriptCore/assembler/testmasm.cpp  | 122 +++++++++++-
+ 2 files changed, 234 insertions(+), 76 deletions(-)
+
+diff --git a/Source/JavaScriptCore/assembler/MacroAssemblerPPC64.h b/Source/JavaScriptCore/assembler/MacroAssemblerPPC64.h
+index f9ddd6c75d..bdb20102db 100644
+--- a/Source/JavaScriptCore/assembler/MacroAssemblerPPC64.h
++++ b/Source/JavaScriptCore/assembler/MacroAssemblerPPC64.h
+@@ -370,7 +370,7 @@ public:
+         // would turn a negative addend into +2^32.
+         // The forms that add to memory hold the loaded word in r11: the immediate then goes through r0,
+         // which is an ordinary register as an operand of add.
+-        RegisterID immediate = src == dataTempRegister ? PPC64Registers::r0 : dataTempRegister;
++        RegisterID immediate = immediateRegisterAvoiding(src);
+         moveImmToScratch(int64_t(imm.m_value), immediate);
+         m_assembler.add(dest, src, immediate);
+     }
+@@ -396,8 +396,9 @@ public:
+         if (isInt16(imm.m_value))
+             m_assembler.addi(dest, src, int16_t(imm.m_value));
+         else {
+-            moveImmToScratch(imm.m_value, dataTempRegister);
+-            m_assembler.add(dest, src, dataTempRegister);
++            RegisterID immediate = immediateRegisterAvoiding(src);
++            moveImmToScratch(imm.m_value, immediate);
++            m_assembler.add(dest, src, immediate);
+         }
+     }
+     void sub64(TrustedImm64 imm, RegisterID dest)
+@@ -405,44 +406,52 @@ public:
+         if (isInt16(-imm.m_value) && imm.m_value != INT64_MIN)
+             m_assembler.addi(dest, dest, int16_t(-imm.m_value));
+         else {
+-            moveImmToScratch(imm.m_value, dataTempRegister);
+-            m_assembler.subf(dest, dataTempRegister, dest);
++            RegisterID immediate = immediateRegisterAvoiding(dest);
++            moveImmToScratch(imm.m_value, immediate);
++            m_assembler.subf(dest, immediate, dest);
+         }
+     }
+     void xor64(TrustedImm64 imm, RegisterID dest)
+     {
+-        moveImmToScratch(imm.m_value, dataTempRegister);
+-        m_assembler.xor_(dest, dest, dataTempRegister);
++        RegisterID immediate = immediateRegisterAvoiding(dest);
++        moveImmToScratch(imm.m_value, immediate);
++        m_assembler.xor_(dest, dest, immediate);
+     }
+     void and64(TrustedImm64 imm, RegisterID src, RegisterID dest)
+     {
+-        moveImmToScratch(imm.m_value, dataTempRegister);
+-        m_assembler.and_(dest, src, dataTempRegister);
++        RegisterID immediate = immediateRegisterAvoiding(src);
++        moveImmToScratch(imm.m_value, immediate);
++        m_assembler.and_(dest, src, immediate);
+     }
+     void xor64(TrustedImm64 imm, RegisterID src, RegisterID dest)
+     {
+-        moveImmToScratch(imm.m_value, dataTempRegister);
+-        m_assembler.xor_(dest, src, dataTempRegister);
++        RegisterID immediate = immediateRegisterAvoiding(src);
++        moveImmToScratch(imm.m_value, immediate);
++        m_assembler.xor_(dest, src, immediate);
+     }
+     void or64(TrustedImm64 imm, RegisterID src, RegisterID dest)
+     {
+-        moveImmToScratch(imm.m_value, dataTempRegister);
+-        m_assembler.or_(dest, src, dataTempRegister);
++        RegisterID immediate = immediateRegisterAvoiding(src);
++        moveImmToScratch(imm.m_value, immediate);
++        m_assembler.or_(dest, src, immediate);
+     }
+     void or64(TrustedImm32 imm, RegisterID src, RegisterID dest)
+     {
+-        moveImmToScratch(int64_t(imm.m_value), dataTempRegister);   // sign-extend
+-        m_assembler.or_(dest, src, dataTempRegister);
++        RegisterID immediate = immediateRegisterAvoiding(src);   // sign-extend
++        moveImmToScratch(int64_t(imm.m_value), immediate);
++        m_assembler.or_(dest, src, immediate);
+     }
+     void and64(TrustedImm32 imm, RegisterID src, RegisterID dest)
+     {
+-        moveImmToScratch(int64_t(imm.m_value), dataTempRegister);
+-        m_assembler.and_(dest, src, dataTempRegister);
++        RegisterID immediate = immediateRegisterAvoiding(src);
++        moveImmToScratch(int64_t(imm.m_value), immediate);
++        m_assembler.and_(dest, src, immediate);
+     }
+     void xor64(TrustedImm32 imm, RegisterID src, RegisterID dest)
+     {
+-        moveImmToScratch(int64_t(imm.m_value), dataTempRegister);
+-        m_assembler.xor_(dest, src, dataTempRegister);
++        RegisterID immediate = immediateRegisterAvoiding(src);
++        moveImmToScratch(int64_t(imm.m_value), immediate);
++        m_assembler.xor_(dest, src, immediate);
+     }
+ 
+     void sub64(RegisterID src, TrustedImm32 imm, RegisterID dest)
+@@ -459,7 +468,7 @@ public:
+             return;
+         }
+         // Sign-extended, as in add64.
+-        RegisterID immediate = src == dataTempRegister ? PPC64Registers::r0 : dataTempRegister;
++        RegisterID immediate = immediateRegisterAvoiding(src);
+         moveImmToScratch(int64_t(imm.m_value), immediate);
+         m_assembler.subf(dest, immediate, src);
+     }
+@@ -510,6 +519,14 @@ public:
+ 
+     // Conventions:
+     // - r11 (dataTempRegister) and r12 (memoryTempRegister) are the scratches.
++    // - r0 is a third one for an immediate or an offset where r11 holds an operand: any operation
++    //   here may write it, so nothing keeps a value in r0 across one. It is never the base of an
++    //   address or the source of addi, where it reads as zero.
++    RegisterID immediateRegisterAvoiding(RegisterID operand)
++    {
++        return operand == dataTempRegister ? PPC64Registers::r0 : dataTempRegister;
++    }
++
+     // - Every 32-bit operation zero-extends its result to 64 bits, as x86
+     //   32-bit operations and ARM64 Wn writes do (and as offlineasm's i-ops do).
+     // - Compares set CR0 (LT = bit 0, GT = bit 1, EQ = bit 2); branches test
+@@ -772,7 +789,7 @@ public:
+         if (isInt16(imm.m_value))
+             m_assembler.addi(dest, src, int16_t(imm.m_value));
+         else {
+-            RegisterID immediate = src == dataTempRegister ? PPC64Registers::r0 : dataTempRegister;
++            RegisterID immediate = immediateRegisterAvoiding(src);
+             moveImmToScratch(imm.m_value, immediate);
+             m_assembler.add(dest, src, immediate);
+         }
+@@ -802,8 +819,9 @@ public:
+     }
+     void mul32(TrustedImm32 imm, RegisterID src, RegisterID dest)
+     {
+-        moveImmToScratch(imm.m_value, dataTempRegister);
+-        mul32(dataTempRegister, src, dest);
++        RegisterID immediate = immediateRegisterAvoiding(src);
++        moveImmToScratch(imm.m_value, immediate);
++        mul32(immediate, src, dest);
+     }
+ 
+     // 64-bit multiply: low 64 bits (mulld) and unsigned high 64 bits (mulhdu).
+@@ -832,8 +850,9 @@ public:
+             m_assembler.andi_(dest, src, uint16_t(imm.m_value)); // clears the upper bits
+             return;
+         }
+-        moveImmToScratch(uint32_t(imm.m_value), dataTempRegister);
+-        and32(dataTempRegister, src, dest);
++        RegisterID immediate = immediateRegisterAvoiding(src);
++        moveImmToScratch(uint32_t(imm.m_value), immediate);
++        and32(immediate, src, dest);
+     }
+ 
+     void or32(RegisterID src, RegisterID dest) { or32(src, dest, dest); }
+@@ -850,8 +869,9 @@ public:
+             zeroExtend32ToWordInternal(dest);
+             return;
+         }
+-        moveImmToScratch(uint32_t(imm.m_value), dataTempRegister);
+-        or32(dataTempRegister, src, dest);
++        RegisterID immediate = immediateRegisterAvoiding(src);
++        moveImmToScratch(uint32_t(imm.m_value), immediate);
++        or32(immediate, src, dest);
+     }
+ 
+     void xor32(RegisterID src, RegisterID dest) { xor32(src, dest, dest); }
+@@ -868,8 +888,9 @@ public:
+             zeroExtend32ToWordInternal(dest);
+             return;
+         }
+-        moveImmToScratch(uint32_t(imm.m_value), dataTempRegister);
+-        xor32(dataTempRegister, src, dest);
++        RegisterID immediate = immediateRegisterAvoiding(src);
++        moveImmToScratch(uint32_t(imm.m_value), immediate);
++        xor32(immediate, src, dest);
+     }
+ 
+     void not32(RegisterID dest)
+@@ -888,18 +909,21 @@ public:
+             m_assembler.andi_(dest, dest, uint16_t(imm.m_value));
+             return;
+         }
+-        moveImmToScratch(int64_t(imm.m_value), dataTempRegister);   // sign-extended
+-        m_assembler.and_(dest, dataTempRegister, dest);
++        RegisterID immediate = immediateRegisterAvoiding(dest);   // sign-extended
++        moveImmToScratch(int64_t(imm.m_value), immediate);
++        m_assembler.and_(dest, immediate, dest);
+     }
+     void and64(TrustedImm64 imm, RegisterID dest)
+     {
+-        moveImmToScratch(imm.m_value, dataTempRegister);
+-        m_assembler.and_(dest, dataTempRegister, dest);
++        RegisterID immediate = immediateRegisterAvoiding(dest);
++        moveImmToScratch(imm.m_value, immediate);
++        m_assembler.and_(dest, immediate, dest);
+     }
+     void and64(TrustedImmPtr imm, RegisterID dest)
+     {
+-        moveImmToScratch(int64_t(imm.asIntptr()), dataTempRegister);
+-        m_assembler.and_(dest, dataTempRegister, dest);
++        RegisterID immediate = immediateRegisterAvoiding(dest);
++        moveImmToScratch(int64_t(imm.asIntptr()), immediate);
++        m_assembler.and_(dest, immediate, dest);
+     }
+ 
+     void or64(RegisterID src, RegisterID dest) { m_assembler.or_(dest, src, dest); }
+@@ -910,13 +934,15 @@ public:
+             m_assembler.ori(dest, dest, uint16_t(imm.m_value));
+             return;
+         }
+-        moveImmToScratch(int64_t(imm.m_value), dataTempRegister);
+-        m_assembler.or_(dest, dataTempRegister, dest);
++        RegisterID immediate = immediateRegisterAvoiding(dest);
++        moveImmToScratch(int64_t(imm.m_value), immediate);
++        m_assembler.or_(dest, immediate, dest);
+     }
+     void or64(TrustedImm64 imm, RegisterID dest)
+     {
+-        moveImmToScratch(imm.m_value, dataTempRegister);
+-        m_assembler.or_(dest, dataTempRegister, dest);
++        RegisterID immediate = immediateRegisterAvoiding(dest);
++        moveImmToScratch(imm.m_value, immediate);
++        m_assembler.or_(dest, immediate, dest);
+     }
+ 
+     void xor64(RegisterID src, RegisterID dest) { m_assembler.xor_(dest, src, dest); }
+@@ -927,8 +953,9 @@ public:
+             m_assembler.nor(dest, dest, dest);
+             return;
+         }
+-        moveImmToScratch(int64_t(imm.m_value), dataTempRegister);
+-        m_assembler.xor_(dest, dataTempRegister, dest);
++        RegisterID immediate = immediateRegisterAvoiding(dest);
++        moveImmToScratch(int64_t(imm.m_value), immediate);
++        m_assembler.xor_(dest, immediate, dest);
+     }
+ 
+     // --- Shifts (count masked like x86/arm64 hardware) -------------------
+@@ -1175,8 +1202,9 @@ public:
+             m_assembler.andi_(dataTempRegister, reg, uint16_t(mask.m_value));
+             return branchOnAndiResult(cond);
+         }
+-        moveImmToScratch(uint32_t(mask.m_value), dataTempRegister);
+-        return branchTest32(cond, reg, dataTempRegister);
++        RegisterID immediate = immediateRegisterAvoiding(reg);
++        moveImmToScratch(uint32_t(mask.m_value), immediate);
++        return branchTest32(cond, reg, immediate);
+     }
+ 
+     Jump branchTest64(ResultCondition cond, RegisterID reg, RegisterID mask)
+@@ -1207,8 +1235,9 @@ public:
+     {
+         if (mask.m_value == -1)
+             return branchTest64Impl(cond, reg);
+-        moveImmToScratch(mask.m_value, dataTempRegister);
+-        m_assembler.and_(dataTempRegister, reg, dataTempRegister);
++        RegisterID immediate = immediateRegisterAvoiding(reg);
++        moveImmToScratch(mask.m_value, immediate);
++        m_assembler.and_(dataTempRegister, reg, immediate);
+         return branchTest64Impl(cond, dataTempRegister);
+     }
+     Jump branchTest64(ResultCondition cond, Address address, TrustedImm32 mask = TrustedImm32(-1))
+@@ -1622,16 +1651,18 @@ public:
+         if (address.scale) {
+             // Shift into the scratch: sldi straight into dest would clobber
+             // the base when dest == address.base.
+-            m_assembler.sldi(dataTempRegister, address.index, address.scale);
+-            m_assembler.add(dest, dataTempRegister, address.base);
++            RegisterID scaled = immediateRegisterAvoiding(address.base);
++            m_assembler.sldi(scaled, address.index, address.scale);
++            m_assembler.add(dest, scaled, address.base);
+         } else
+             m_assembler.add(dest, address.index, address.base);
+         if (address.offset) {
+             if (isInt16(address.offset))
+                 m_assembler.addi(dest, dest, int16_t(address.offset));
+             else {
+-                moveImmToScratch(int64_t(address.offset), dataTempRegister);
+-                m_assembler.add(dest, dest, dataTempRegister);
++                // Through r0, as where an address is resolved: dest may be dataTempRegister.
++                moveImmToScratch(int64_t(address.offset), PPC64Registers::r0);
++                m_assembler.add(dest, dest, PPC64Registers::r0);
+             }
+         }
+     }
+@@ -2090,8 +2121,9 @@ public:
+     }
+     void emitTest32ToCR0(RegisterID left, TrustedImm32 mask)
+     {
+-        moveImmToScratch(int64_t(uint32_t(mask.m_value)), dataTempRegister);
+-        m_assembler.and_(dataTempRegister, left, dataTempRegister);
++        RegisterID immediate = immediateRegisterAvoiding(left);
++        moveImmToScratch(int64_t(uint32_t(mask.m_value)), immediate);
++        m_assembler.and_(dataTempRegister, left, immediate);
+         m_assembler.extsw(dataTempRegister, dataTempRegister);
+         m_assembler.cmpdi(0, dataTempRegister, 0);
+     }
+@@ -2127,7 +2159,7 @@ public:
+         BranchBitsRC b = testBranchBitsFor(cond);
+         moveConditionallyImpl({ b.bo, b.bi }, dataTempRegister, elseCase, dest, [&] {
+             emitTest32ToCR0(left, mask);
+-            moveImmToScratch(int64_t(thenImm.m_value), dataTempRegister);
++            move(thenImm, dataTempRegister); // The upper word is clear, as where ARM64 and x86-64 move this immediate.
+         });
+     }
+     void moveConditionallyTest32(ResultCondition cond, RegisterID left, TrustedImm32 mask, TrustedImm32 thenImm, RegisterID elseCase, RegisterID dest)
+@@ -2136,7 +2168,7 @@ public:
+         BranchBitsRC b = testBranchBitsFor(cond);
+         moveConditionallyImpl({ b.bo, b.bi }, dataTempRegister, elseCase, dest, [&] {
+             emitTest32ToCR0(left, mask);
+-            moveImmToScratch(int64_t(thenImm.m_value), dataTempRegister);
++            move(thenImm, dataTempRegister); // The upper word is clear, as where ARM64 and x86-64 move this immediate.
+         });
+     }
+ 
+@@ -2145,6 +2177,16 @@ public:
+         OKToClobberMask,
+         MustPreserveMask
+     };
++    // dest &= ~(1 << (bitToClear & 63)), as the shift of ARM64 and the btr of x86-64 count.
++    void clearBit64(RegisterID bitToClear, RegisterID dest, RegisterID scratchForMask = InvalidGPRReg)
++    {
++        if (scratchForMask == InvalidGPRReg)
++            scratchForMask = dataTempRegister;
++        m_assembler.rldicl(memoryTempRegister, bitToClear, 0, 58);
++        m_assembler.addi(scratchForMask, PPC64Registers::r0, 1);
++        m_assembler.sld(scratchForMask, scratchForMask, memoryTempRegister);
++        m_assembler.andc(dest, dest, scratchForMask);
++    }
+     void clearBits64WithMask(RegisterID mask, RegisterID dest, ClearBitsAttributes = ClearBitsAttributes::OKToClobberMask)
+     {
+         clearBits64WithMask(dest, mask, dest);
+@@ -3716,8 +3758,9 @@ public:
+     void sub32(TrustedImm32 imm, RegisterID src, RegisterID dest)
+     {
+         // dest = imm - src
+-        moveImmToScratch(int64_t(imm.m_value), dataTempRegister);
+-        m_assembler.subf(dest, src, dataTempRegister);
++        RegisterID immediate = immediateRegisterAvoiding(src);
++        moveImmToScratch(int64_t(imm.m_value), immediate);
++        m_assembler.subf(dest, src, immediate);
+         zeroExtend32ToWordInternal(dest);
+     }
+     void sub32(Address address, RegisterID dest)
+@@ -3755,11 +3798,8 @@ public:
+         m_assembler.lwz(dataTempRegister, r.offset, r.base);
+         if (isInt16(imm.m_value))
+             m_assembler.addi(dataTempRegister, dataTempRegister, int16_t(imm.m_value));
+-        else {
+-            // r11 and r12 are both busy; rebuild the address afterwards.
+-            add32(imm, dataTempRegister, dataTempRegister);
+-            r = resolveAddress(address, memoryTempRegister);
+-        }
++        else
++            add32(imm, dataTempRegister, dataTempRegister); // The immediate goes through r0: the address in r12 stays.
+         m_assembler.stw(dataTempRegister, r.offset, r.base);
+     }
+     void add32(TrustedImm32 imm, AbsoluteAddress address)
+@@ -3768,10 +3808,8 @@ public:
+         m_assembler.lwz(dataTempRegister, 0, memoryTempRegister);
+         if (isInt16(imm.m_value))
+             m_assembler.addi(dataTempRegister, dataTempRegister, int16_t(imm.m_value));
+-        else {
++        else
+             add32(imm, dataTempRegister, dataTempRegister);
+-            moveToAbsolute(address.m_ptr);
+-        }
+         m_assembler.stw(dataTempRegister, 0, memoryTempRegister);
+     }
+     void add32(AbsoluteAddress address, RegisterID dest)
+@@ -4091,7 +4129,7 @@ public:
+         ASSERT(elseCase != dataTempRegister);
+         moveConditionallyImpl(branchBitsFor(cond), dataTempRegister, elseCase, dest, [&] {
+             emitCompare32(cond, left, right);
+-            moveImmToScratch(int64_t(thenImm.m_value), dataTempRegister);
++            move(thenImm, dataTempRegister); // The upper word is clear, as where ARM64 and x86-64 move this immediate.
+         });
+     }
+     void moveConditionally64(RelationalCondition cond, RegisterID left, TrustedImm32 right, RegisterID src, RegisterID dest)
+@@ -4116,8 +4154,9 @@ public:
+         else if (mask.m_value >= 0 && isUInt16(mask.m_value))
+             m_assembler.andi_(dataTempRegister, reg, uint16_t(mask.m_value));  // sets CR0
+         else {
+-            moveImmToScratch(int64_t(mask.m_value), dataTempRegister);
+-            m_assembler.and_(dataTempRegister, reg, dataTempRegister);
++            RegisterID immediate = immediateRegisterAvoiding(reg);
++            moveImmToScratch(int64_t(mask.m_value), immediate);
++            m_assembler.and_(dataTempRegister, reg, immediate);
+             m_assembler.cmpdi(0, dataTempRegister, 0);
+         }
+     }
+@@ -4284,8 +4323,9 @@ public:
+         else if (mask.m_value >= 0 && isUInt16(mask.m_value))
+             m_assembler.andi_(dataTempRegister, reg, uint16_t(mask.m_value));
+         else {
+-            moveImmToScratch(int64_t(mask.m_value), dataTempRegister);
+-            m_assembler.and_(dataTempRegister, reg, dataTempRegister);
++            RegisterID immediate = immediateRegisterAvoiding(reg);
++            moveImmToScratch(int64_t(mask.m_value), immediate);
++            m_assembler.and_(dataTempRegister, reg, immediate);
+         }
+         m_assembler.cmpdi(0, dataTempRegister, 0);
+         setFromResultCondition(cond, dest);
+@@ -4410,23 +4450,24 @@ public:
+ 
+     // 3-operand 32-bit shifts.
+     // Shift an immediate value by a register count (dest = imm OP (count & 31)).
++    // imm << count and its like: the count first, in case it comes in dataTempRegister.
+     void lshift32(TrustedImm32 imm, RegisterID shiftAmount, RegisterID dest)
+     {
+-        move(imm, dataTempRegister);
+         m_assembler.rlwinm(memoryTempRegister, shiftAmount, 0, 27, 31);   // count & 31
++        move(imm, dataTempRegister);
+         m_assembler.slw(dest, dataTempRegister, memoryTempRegister);      // slw zero-extends
+     }
+     void rshift32(TrustedImm32 imm, RegisterID shiftAmount, RegisterID dest)
+     {
+-        move(imm, dataTempRegister);
+         m_assembler.rlwinm(memoryTempRegister, shiftAmount, 0, 27, 31);
++        move(imm, dataTempRegister);
+         m_assembler.sraw(dest, dataTempRegister, memoryTempRegister);
+         zeroExtend32ToWordInternal(dest);                                // sraw sign-extends
+     }
+     void urshift32(TrustedImm32 imm, RegisterID shiftAmount, RegisterID dest)
+     {
+-        move(imm, dataTempRegister);
+         m_assembler.rlwinm(memoryTempRegister, shiftAmount, 0, 27, 31);
++        move(imm, dataTempRegister);
+         m_assembler.srw(dest, dataTempRegister, memoryTempRegister);      // srw zero-extends
+     }
+ 
+@@ -4689,8 +4730,9 @@ public:
+         else if (mask.m_value >= 0 && isUInt16(mask.m_value))
+             m_assembler.andi_(dataTempRegister, reg, uint16_t(mask.m_value));
+         else {
+-            moveImmToScratch(uint32_t(mask.m_value), dataTempRegister);
+-            m_assembler.and_(dataTempRegister, reg, dataTempRegister);
++            RegisterID immediate = immediateRegisterAvoiding(reg);
++            moveImmToScratch(uint32_t(mask.m_value), immediate);
++            m_assembler.and_(dataTempRegister, reg, immediate);
+         }
+         // cmpwi tests only the low 32 bits (EQ for Zero/NonZero, LT for the
+         // 32-bit sign), so it serves all four ResultConditions.
+diff --git a/Source/JavaScriptCore/assembler/testmasm.cpp b/Source/JavaScriptCore/assembler/testmasm.cpp
+index bcb1a30fa6..ff87c07c37 100644
+--- a/Source/JavaScriptCore/assembler/testmasm.cpp
++++ b/Source/JavaScriptCore/assembler/testmasm.cpp
+@@ -291,6 +291,19 @@ T invoke(const MacroAssemblerCodeRef<JSEntryPtrTag>& code, Arguments... argument
+         return returnValue;
+     }
+ #endif
++#if CPU(PPC64)
++    // ELFv2 has a callee extend a 32-bit result by its sign. The JIT leaves the upper word of such a result clear.
++    if constexpr (std::is_integral_v<T>) {
++        T returnValue = function(arguments...);
++        if constexpr (sizeof(T) == 4 && std::is_signed_v<T>) {
++            asm volatile(
++                "extsw %[out_value], %[in_value]"
++                : [out_value] "=r" (returnValue)
++                : [in_value] "r" (returnValue));
++        }
++        return returnValue;
++    }
++#endif
+ 
+     return function(arguments...);
+ }
+@@ -1539,7 +1552,7 @@ void testBranchTestBit64AddrImm()
+ 
+ #endif
+ 
+-#if CPU(X86_64) || CPU(ARM64)
++#if CPU(X86_64) || CPU(ARM64) || CPU(PPC64)
+ void testClearBit64()
+ {
+     auto test = compile([] (CCallHelpers& jit) {
+@@ -1674,6 +1687,9 @@ void testClearBits64WithMaskTernary()
+     }
+ }
+ 
++#endif // CPU(X86_64) || CPU(ARM64) || CPU(PPC64)
++
++#if CPU(X86_64) || CPU(ARM64)
+ static void testCountTrailingZeros64Impl(bool wordCanBeZero)
+ {
+     auto test = compile([=] (CCallHelpers& jit) {
+@@ -8047,6 +8063,97 @@ static MacroOperands runOnOperands(MacroOperands operands, std::span<const GPRRe
+     return operands;
+ }
+ 
++#if CPU(PPC64)
++// An operand may come in the register where the assembler builds immediates.
++static void testOperandsInDataTempRegister()
++{
++    constexpr GPRReg temp = CCallHelpers::dataTempRegister;
++    constexpr GPRReg other = GPRInfo::argumentGPR1;
++    constexpr GPRReg index = GPRInfo::argumentGPR2;
++    constexpr uint64_t value = 0x1122334455667788ull;
++    for (int32_t immediate : { 0x12345678, -0x12345678, 0x7fff, 0x8000, -0x8000, -0x8001, -1, 1, std::numeric_limits<int32_t>::min(), std::numeric_limits<int32_t>::max() }) {
++        const int64_t wide = static_cast<int64_t>(immediate);
++        const int64_t wider = (static_cast<int64_t>(immediate) << 20) + 5;
++        for (GPRReg dest : { other, temp }) {
++            auto run = [&](auto emit) {
++                GPRReg gprs[] = { temp, other };
++                MacroOperands operands;
++                operands.values[0] = value;
++                operands.values[1] = 42;
++                auto result = runOnOperands(operands, gprs, { }, [&](CCallHelpers& jit) { emit(jit); });
++                return result.values[dest == temp ? 0 : 1];
++            };
++            using Imm32 = CCallHelpers::TrustedImm32;
++            using Imm64 = CCallHelpers::TrustedImm64;
++            CHECK_EQ(run([&](CCallHelpers& jit) { jit.add64(Imm32(immediate), temp, dest); }), value + wide);
++            CHECK_EQ(run([&](CCallHelpers& jit) { jit.add64(Imm64(wider), temp, dest); }), value + wider);
++            CHECK_EQ(run([&](CCallHelpers& jit) { jit.sub64(Imm32(immediate), temp, dest); }), value - wide);
++            CHECK_EQ(run([&](CCallHelpers& jit) { jit.and64(Imm32(immediate), temp, dest); }), value & static_cast<uint64_t>(wide));
++            CHECK_EQ(run([&](CCallHelpers& jit) { jit.or64(Imm32(immediate), temp, dest); }), value | static_cast<uint64_t>(wide));
++            CHECK_EQ(run([&](CCallHelpers& jit) { jit.xor64(Imm32(immediate), temp, dest); }), value ^ static_cast<uint64_t>(wide));
++            CHECK_EQ(run([&](CCallHelpers& jit) { jit.and64(Imm64(wider), temp, dest); }), value & static_cast<uint64_t>(wider));
++            CHECK_EQ(run([&](CCallHelpers& jit) { jit.or64(Imm64(wider), temp, dest); }), value | static_cast<uint64_t>(wider));
++            CHECK_EQ(run([&](CCallHelpers& jit) { jit.xor64(Imm64(wider), temp, dest); }), value ^ static_cast<uint64_t>(wider));
++            const uint32_t low = static_cast<uint32_t>(value);
++            const uint32_t bits = static_cast<uint32_t>(immediate);
++            CHECK_EQ(run([&](CCallHelpers& jit) { jit.add32(Imm32(immediate), temp, dest); }), static_cast<uint64_t>(low + bits));
++            CHECK_EQ(run([&](CCallHelpers& jit) { jit.and32(Imm32(immediate), temp, dest); }), static_cast<uint64_t>(low & bits));
++            CHECK_EQ(run([&](CCallHelpers& jit) { jit.or32(Imm32(immediate), temp, dest); }), static_cast<uint64_t>(low | bits));
++            CHECK_EQ(run([&](CCallHelpers& jit) { jit.xor32(Imm32(immediate), temp, dest); }), static_cast<uint64_t>(low ^ bits));
++            CHECK_EQ(run([&](CCallHelpers& jit) { jit.mul32(Imm32(immediate), temp, dest); }), static_cast<uint64_t>(low * bits));
++            CHECK_EQ(run([&](CCallHelpers& jit) { jit.sub32(Imm32(immediate), temp, dest); }), static_cast<uint64_t>(bits - low));
++        }
++        // What is tested, and the count of a shift.
++        for (auto condition : { CCallHelpers::Zero, CCallHelpers::NonZero }) {
++            GPRReg gprs[] = { temp, other };
++            MacroOperands operands;
++            operands.values[0] = value;
++            operands.values[1] = 0;
++            auto result = runOnOperands(operands, gprs, { }, [&](CCallHelpers& jit) {
++                auto taken32 = jit.branchTest32(condition, temp, CCallHelpers::TrustedImm32(immediate));
++                jit.or64(CCallHelpers::TrustedImm32(1), other);
++                taken32.link(&jit);
++                auto taken64 = jit.branchTest64(condition, temp, CCallHelpers::TrustedImm32(immediate));
++                jit.or64(CCallHelpers::TrustedImm32(2), other);
++                taken64.link(&jit);
++            });
++            bool isZero32 = !(static_cast<uint32_t>(value) & static_cast<uint32_t>(immediate));
++            bool isZero64 = !(value & static_cast<uint64_t>(wide));
++            uint64_t expected = ((condition == CCallHelpers::Zero) == isZero32 ? 0 : 1) | ((condition == CCallHelpers::Zero) == isZero64 ? 0 : 2);
++            CHECK_EQ(result.values[1], expected);
++        }
++        for (uint64_t count : { 0ull, 1ull, 5ull, 31ull, 33ull }) {
++            GPRReg gprs[] = { temp, other };
++            MacroOperands operands;
++            operands.values[0] = count;
++            operands.values[1] = 42;
++            const uint32_t bits = static_cast<uint32_t>(immediate);
++            const unsigned masked = count & 31;
++            CHECK_EQ(runOnOperands(operands, gprs, { }, [&](CCallHelpers& jit) { jit.lshift32(CCallHelpers::TrustedImm32(immediate), temp, other); }).values[1], static_cast<uint64_t>(static_cast<uint32_t>(bits << masked)));
++            CHECK_EQ(runOnOperands(operands, gprs, { }, [&](CCallHelpers& jit) { jit.urshift32(CCallHelpers::TrustedImm32(immediate), temp, other); }).values[1], static_cast<uint64_t>(bits >> masked));
++            CHECK_EQ(runOnOperands(operands, gprs, { }, [&](CCallHelpers& jit) { jit.rshift32(CCallHelpers::TrustedImm32(immediate), temp, other); }).values[1], static_cast<uint64_t>(static_cast<uint32_t>(immediate >> masked)));
++            CHECK_EQ(runOnOperands(operands, gprs, { }, [&](CCallHelpers& jit) { jit.lshift64(CCallHelpers::TrustedImm32(immediate), temp, other); }).values[1], static_cast<uint64_t>(wide) << (count & 63));
++        }
++    }
++    // The address of an element where the base or the result is that register.
++    for (int32_t offset : { 0, 8, 0x7fff, 0x8000, 100000, -100000 }) {
++        for (auto scale : { CCallHelpers::TimesOne, CCallHelpers::TimesEight }) {
++            for (bool resultInTemp : { false, true }) {
++                GPRReg gprs[] = { temp, other, index };
++                MacroOperands operands;
++                operands.values[0] = 0x100000;
++                operands.values[1] = 42;
++                operands.values[2] = 0x321;
++                auto result = runOnOperands(operands, gprs, { }, [&](CCallHelpers& jit) {
++                    jit.getEffectiveAddress(CCallHelpers::BaseIndex(temp, index, scale, offset), resultInTemp ? temp : other);
++                });
++                CHECK_EQ(result.values[resultInTemp ? 0 : 1], 0x100000ull + (0x321ull << static_cast<unsigned>(scale)) + static_cast<int64_t>(offset));
++            }
++        }
++    }
++}
++#endif
++
+ static void testSubtractAliasedRegisters()
+ {
+     constexpr GPRReg registers[] = { GPRInfo::argumentGPR1, GPRInfo::argumentGPR2, GPRInfo::argumentGPR3 };
+@@ -9280,7 +9387,7 @@ void testMoveConditionally32WithImmThenCase(MacroAssembler::RelationalCondition
+ // Tests moveConditionallyTest32(cond, left, regMask, immThenCase, regElseCase, dest)
+ #endif // CPU(X86_64) || CPU(ARM64) || CPU(PPC64)
+ 
+-#if CPU(X86_64) || CPU(ARM64)
++#if CPU(X86_64) || CPU(ARM64) || CPU(PPC64)
+ void testMoveConditionallyTest32WithImmThenCaseRegMask(MacroAssembler::ResultCondition cond)
+ {
+     const int32_t thenValue = 42;
+@@ -15921,6 +16028,12 @@ void run(const char* filter) WTF_IGNORES_THREAD_SAFETY_ANALYSIS
+     RUN(testAdd64ArgImm64());
+ #endif
+ 
++#if CPU(PPC64)
++    RUN(testClearBit64());
++    RUN(testClearBits64WithMask());
++    RUN(testClearBits64WithMaskTernary());
++#endif
++
+ #if CPU(X86_64) || CPU(ARM64)
+     RUN(testCompare64WithImm32());
+     RUN(testBranchAddSub64WithImm32());
+@@ -16119,7 +16232,7 @@ void run(const char* filter) WTF_IGNORES_THREAD_SAFETY_ANALYSIS
+     FOR_EACH_RELATIONAL_CONDITION_RUN(testMoveConditionally32WithImmThenCase);
+ #endif
+ 
+-#if CPU(X86_64) || CPU(ARM64)
++#if CPU(X86_64) || CPU(ARM64) || CPU(PPC64)
+     // For test32 variants, only use Zero and NonZero (Overflow is not valid for TEST).
+     RUN(testMoveConditionallyTest32WithImmThenCaseRegMask(MacroAssembler::Zero));
+     RUN(testMoveConditionallyTest32WithImmThenCaseRegMask(MacroAssembler::NonZero));
+@@ -16167,6 +16280,9 @@ void run(const char* filter) WTF_IGNORES_THREAD_SAFETY_ANALYSIS
+ 
+ #if CPU(X86_64) || CPU(ARM64) || CPU(PPC64)
+     RUN(testSubtractAliasedRegisters());
++#if CPU(PPC64)
++    RUN(testOperandsInDataTempRegister());
++#endif
+     RUN(testClearBitsAliasedRegisters());
+     RUN(testRelaxedDotProductAliasedRegisters());
+     RUN(testMemoryOperationImmediates());
+-- 
+2.56.1
+

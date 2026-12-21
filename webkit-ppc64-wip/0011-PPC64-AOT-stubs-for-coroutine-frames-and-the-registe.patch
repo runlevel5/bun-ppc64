@@ -1,0 +1,195 @@
+From 3a6d653b4f0051af89bde7a6665ebd7d993c8d8e Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Trung=20L=C3=AA?= <8@tle.id.au>
+Date: Sun, 20 Dec 2026 23:42:37 +1100
+Subject: [PATCH 11/29] PPC64: AOT stubs for coroutine frames and the registers
+ of a throw site
+
+---
+ .../aot/runtime/AOTOperationData.h            |  4 ++
+ .../aot/stubs/AOTStubsCoroutineResumption.cpp | 51 ++++++++++++++++++-
+ .../aot/stubs/AOTStubsCoroutineSuspension.cpp | 17 ++++++-
+ .../aot/stubs/AOTStubsOperations.cpp          | 21 ++++++--
+ .../aot/stubs/AOTStubsRegExp.cpp              |  2 +-
+ 5 files changed, 87 insertions(+), 8 deletions(-)
+
+diff --git a/Source/JavaScriptCore/aot/runtime/AOTOperationData.h b/Source/JavaScriptCore/aot/runtime/AOTOperationData.h
+index d9b1b1242b..b40e27a14d 100644
+--- a/Source/JavaScriptCore/aot/runtime/AOTOperationData.h
++++ b/Source/JavaScriptCore/aot/runtime/AOTOperationData.h
+@@ -510,6 +510,10 @@ struct ThrowSiteWord {
+ #if CPU(X86_64)
+     static constexpr unsigned numberOfStoredGPRs = 16;
+     static constexpr unsigned numberOfStoredFPRs = 16;
++#elif CPU(PPC64)
++    // Every general register has a number that a value may live under: r30 is a stub temporary.
++    static constexpr unsigned numberOfStoredGPRs = 32;
++    static constexpr unsigned numberOfStoredFPRs = 32;
+ #else
+     static constexpr unsigned numberOfStoredGPRs = 30;
+     static constexpr unsigned numberOfStoredFPRs = 32;
+diff --git a/Source/JavaScriptCore/aot/stubs/AOTStubsCoroutineResumption.cpp b/Source/JavaScriptCore/aot/stubs/AOTStubsCoroutineResumption.cpp
+index 4623c12a0b..10d9bf21c9 100644
+--- a/Source/JavaScriptCore/aot/stubs/AOTStubsCoroutineResumption.cpp
++++ b/Source/JavaScriptCore/aot/stubs/AOTStubsCoroutineResumption.cpp
+@@ -503,7 +503,25 @@ void generateEnterSavedFrame(StubAssembler& jit)
+ void emitMoveRegistersSavedInFrame(StubAssembler& jit, GPRReg word, unsigned shift, RegistersSavedInFrame direction)
+ {
+ #if CPU(PPC64)
+-    AOT_NOT_YET_ON_PPC64();
++    // Two pairs at most: r14-r17 are what a suspension loses.
++    auto move = [&](GPRReg first, GPRReg second, int32_t offset) {
++        if (direction == RegistersSavedInFrame::AreRestored) {
++            jit.load64(Address(fp, offset), first);
++            jit.load64(Address(fp, offset + 8), second);
++        } else {
++            jit.store64(first, Address(fp, offset));
++            jit.store64(second, Address(fp, offset + 8));
++        }
++    };
++    static_assert(SavedFrame::savedRegisterBits == 2 && suspensionClobberedGPRs.size() == 4);
++    static_assert(suspensionClobberedGPRs[3] == PPC64Registers::r17 && suspensionClobberedGPRs[2] == PPC64Registers::r16);
++    static_assert(suspensionClobberedGPRs[1] == PPC64Registers::r15 && suspensionClobberedGPRs[0] == PPC64Registers::r14);
++    JumpList isDone;
++    isDone.append(jit.branchTest32(CCallHelpers::Zero, word, TrustedImm32(3 << shift)));
++    move(PPC64Registers::r16, PPC64Registers::r17, -16);
++    isDone.append(jit.branchTest32(CCallHelpers::Zero, word, TrustedImm32(2 << shift)));
++    move(PPC64Registers::r14, PPC64Registers::r15, -32);
++    isDone.link(&jit);
+ #else
+     auto move = [&](GPRReg first, GPRReg second, int32_t offset) {
+         if (direction == RegistersSavedInFrame::AreRestored)
+@@ -634,7 +652,36 @@ static void emitCopyFrameToStack(StubAssembler& jit, const RestoredFrame& frame)
+ static void emitCopyFrameToStack(StubAssembler& jit, const RestoredFrame& frame)
+ {
+ #if CPU(PPC64)
+-    AOT_NOT_YET_ON_PPC64();
++    // As on ARM64, but for the copy: two words a turn, the number of words being even.
++    const auto [saved, mode, value, count, source] = frame;
++    const GPRReg destination = jit.allocateScratch(StubRegister::T10);
++    const GPRReg first = jit.allocateScratch(StubRegister::T12);
++    const GPRReg second = jit.allocateScratch(StubRegister::T13);
++    const GPRReg inFrame = first;
++    const GPRReg skippedAtBottom = second;
++    RELEASE_ASSERT(noOverlap(saved, mode, value, count, source, destination, first, second, instanceGPR));
++
++    emitLoadNumbersOfWords(jit, saved, count, skippedAtBottom, inFrame);
++    jit.move(sp, destination);
++    jit.subLeftShift64(destination, inFrame, TrustedImm32(3), destination);
++    jit.addPtr(TrustedImm32(sizeOfStepGeneratorFrame - static_cast<int32_t>(sizeof(CallerFrameAndPC))), destination, source);
++    jit.checkStackBeforeEntering(source);
++
++    jit.emitFunctionPrologue();
++    jit.subPtr(TrustedImm32(sizeof(CallerFrameAndPC)), destination);
++    jit.move(destination, sp);
++    jit.addLeftShift64(destination, skippedAtBottom, TrustedImm32(3), destination);
++    jit.addPtr(TrustedImm32(SavedFrame::offsetOfWords()), saved, source);
++    Jump isEmpty = jit.branchTest32(CCallHelpers::Zero, count);
++    Label next = jit.label();
++    jit.load64(Address(source), first);
++    jit.load64(Address(source, sizeof(uint64_t)), second);
++    jit.store64(first, Address(destination));
++    jit.store64(second, Address(destination, sizeof(uint64_t)));
++    jit.addPtr(TrustedImm32(2 * sizeof(uint64_t)), source);
++    jit.addPtr(TrustedImm32(2 * sizeof(uint64_t)), destination);
++    jit.branchSub32(CCallHelpers::NonZero, TrustedImm32(2), count).linkTo(next, &jit);
++    isEmpty.link(&jit);
+ #else
+     const auto [saved, mode, value, count, source] = frame;
+     const GPRReg destination = jit.allocateScratch(StubRegister::T10);
+diff --git a/Source/JavaScriptCore/aot/stubs/AOTStubsCoroutineSuspension.cpp b/Source/JavaScriptCore/aot/stubs/AOTStubsCoroutineSuspension.cpp
+index dfc9c9cb94..727ff1b532 100644
+--- a/Source/JavaScriptCore/aot/stubs/AOTStubsCoroutineSuspension.cpp
++++ b/Source/JavaScriptCore/aot/stubs/AOTStubsCoroutineSuspension.cpp
+@@ -506,7 +506,22 @@ static void emitCopyFrameWords(StubAssembler& jit, const FrameCopyRegisters& reg
+     isEmpty.link(&jit);
+     isMoved.link(&jit);
+ #elif CPU(PPC64)
+-    AOT_NOT_YET_ON_PPC64();
++    // As on ARM64, but two words a turn, the number of words being even.
++    const GPRReg destination = scratch.destination;
++    RELEASE_ASSERT(noOverlap(subject, saved, count, source, destination, word, second));
++    jit.move(sp, source);
++    jit.addLeftShift64(source, word, TrustedImm32(3), source);
++    jit.addPtr(TrustedImm32(SavedFrame::offsetOfWords()), saved, destination);
++    Jump isEmpty = jit.branchTest32(CCallHelpers::Zero, count);
++    Label next = jit.label();
++    jit.load64(Address(source), word);
++    jit.load64(Address(source, sizeof(uint64_t)), second);
++    jit.store64(word, Address(destination));
++    jit.store64(second, Address(destination, sizeof(uint64_t)));
++    jit.addPtr(TrustedImm32(2 * sizeof(uint64_t)), source);
++    jit.addPtr(TrustedImm32(2 * sizeof(uint64_t)), destination);
++    jit.branchSub32(CCallHelpers::NonZero, TrustedImm32(2), count).linkTo(next, &jit);
++    isEmpty.link(&jit);
+ #elif CPU(ARM64)
+     const auto [destination, firstVector, secondVector] = scratch;
+     RELEASE_ASSERT(noOverlap(subject, saved, count, source, destination, word, second));
+diff --git a/Source/JavaScriptCore/aot/stubs/AOTStubsOperations.cpp b/Source/JavaScriptCore/aot/stubs/AOTStubsOperations.cpp
+index e30165c8bf..5bbbd6ecc9 100644
+--- a/Source/JavaScriptCore/aot/stubs/AOTStubsOperations.cpp
++++ b/Source/JavaScriptCore/aot/stubs/AOTStubsOperations.cpp
+@@ -47,7 +47,7 @@ static StubSignature operationCallSignature(OperationCall::Returns returns, GPRR
+     return signature;
+ }
+ 
+-#if CPU(ARM64)
++#if CPU(ARM64) || CPU(PPC64)
+ static void emitFramelessCallerFrame(StubAssembler& jit)
+ {
+     jit.pushPair(GPRInfo::callFrameRegister, faultCallerLinkGPR);
+@@ -161,7 +161,10 @@ static void storeRegisterBanks(StubAssembler& jit)
+     for (unsigned i = 0; i < 32; i += 2)
+         jit.storePairDouble(static_cast<FPRReg>(ARM64Registers::q0 + i), static_cast<FPRReg>(ARM64Registers::q0 + i + 1), Address(sp, (numberOfStoredGPRs + i) * 8));
+ #elif CPU(PPC64)
+-    AOT_NOT_YET_ON_PPC64();
++    for (unsigned i = 0; i < numberOfStoredGPRs; ++i)
++        jit.store64(static_cast<GPRReg>(PPC64Registers::r0 + i), Address(sp, i * 8));
++    for (unsigned i = 0; i < 32; ++i)
++        jit.storeDouble(static_cast<FPRReg>(PPC64Registers::f0 + i), Address(sp, (numberOfStoredGPRs + i) * 8));
+ #else
+     for (unsigned i = 0; i < 16; ++i)
+         jit.store64(static_cast<GPRReg>(X86Registers::eax + i), Address(sp, i * 8));
+@@ -184,7 +187,13 @@ static void loadRegisterBanks(StubAssembler& jit)
+     for (unsigned i = 0; i < 32; i += 2)
+         jit.loadPairDouble(Address(sp, (numberOfStoredGPRs + i) * 8), static_cast<FPRReg>(ARM64Registers::q0 + i), static_cast<FPRReg>(ARM64Registers::q0 + i + 1));
+ #elif CPU(PPC64)
+-    AOT_NOT_YET_ON_PPC64();
++    // But for r0, the stack pointer, the TOC, the thread pointer and the frame pointer.
++    for (unsigned i = 3; i < 31; ++i) {
++        if (i != 13)
++            jit.load64(Address(sp, i * 8), static_cast<GPRReg>(PPC64Registers::r0 + i));
++    }
++    for (unsigned i = 0; i < 32; ++i)
++        jit.loadDouble(Address(sp, (numberOfStoredGPRs + i) * 8), static_cast<FPRReg>(PPC64Registers::f0 + i));
+ #else
+     for (unsigned i = 0; i < 16; ++i) {
+         GPRReg reg = static_cast<GPRReg>(X86Registers::eax + i);
+@@ -209,7 +218,11 @@ static void dumpRegistersAndThrow(StubAssembler& jit, ThrowSiteSource source)
+     storeRegisterBanks(jit);
+     jit.move(CCallHelpers::linkRegister, site);
+ #elif CPU(PPC64)
+-    AOT_NOT_YET_ON_PPC64();
++    if (isFrameless)
++        emitFramelessCallerFrame(jit);
++    jit.emitFunctionPrologue();
++    storeRegisterBanks(jit);
++    jit.m_assembler.mflr(site);
+ #else
+     if (isFrameless)
+         jit.emitFunctionPrologue();
+diff --git a/Source/JavaScriptCore/aot/stubs/AOTStubsRegExp.cpp b/Source/JavaScriptCore/aot/stubs/AOTStubsRegExp.cpp
+index b1f4525047..4a5447c94c 100644
+--- a/Source/JavaScriptCore/aot/stubs/AOTStubsRegExp.cpp
++++ b/Source/JavaScriptCore/aot/stubs/AOTStubsRegExp.cpp
+@@ -126,7 +126,7 @@ static MatchRegisters allocateMatchRegisters(StubAssembler& jit)
+         .regExp = jit.allocateScratch(StubRegister::T11),
+         .characters = jit.allocateScratch(StubRegister::A0),
+         .subjectLength = jit.allocateScratch(StubRegister::T13),
+-#if CPU(ARM64)
++#if CPU(ARM64) || CPU(PPC64)
+         .length = jit.allocateScratch(StubRegister::T12),
+ #else
+         .length = jit.result(),
+-- 
+2.56.1
+

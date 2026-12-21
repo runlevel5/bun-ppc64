@@ -1,0 +1,147 @@
+From 0747b68cce6227c69fc13dc20861a254fea22bbb Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Trung=20L=C3=AA?= <8@tle.id.au>
+Date: Sun, 20 Dec 2026 22:40:02 +1100
+Subject: [PATCH 09/29] PPC64: AOT stubs for polls, results on flags and
+ adapter throws
+
+---
+ .../aot/stubs/AOTStubArgumentThunks.cpp       |  3 +-
+ .../aot/stubs/AOTStubAssembler.cpp            |  8 +++--
+ .../aot/stubs/AOTStubsCallAdapters.cpp        |  4 ++-
+ .../aot/stubs/AOTStubsCoroutineSuspension.cpp |  5 ++-
+ .../aot/stubs/AOTStubsPolls.cpp               | 34 +++++++++++++++++--
+ 5 files changed, 46 insertions(+), 8 deletions(-)
+
+diff --git a/Source/JavaScriptCore/aot/stubs/AOTStubArgumentThunks.cpp b/Source/JavaScriptCore/aot/stubs/AOTStubArgumentThunks.cpp
+index 31a1a7eba4..279e4c8f06 100644
+--- a/Source/JavaScriptCore/aot/stubs/AOTStubArgumentThunks.cpp
++++ b/Source/JavaScriptCore/aot/stubs/AOTStubArgumentThunks.cpp
+@@ -165,7 +165,8 @@ static void returnLengthOfListOrTextInFrontOfMoves(CCallHelpers& jit, const Stub
+ #if CPU(X86_64)
+         jit.m_assembler.cmpl_im(*asked, length.offset, length.base);
+ #elif CPU(PPC64)
+-        AOT_NOT_YET_ON_PPC64();
++        jit.load32(length, scratch);
++        jit.compareOnFlags32(scratch, CCallHelpers::TrustedImm32(*asked));
+ #else
+         jit.load32(length, scratch);
+         jit.m_assembler.cmp<32>(scratch, UInt12(*asked));
+diff --git a/Source/JavaScriptCore/aot/stubs/AOTStubAssembler.cpp b/Source/JavaScriptCore/aot/stubs/AOTStubAssembler.cpp
+index 4c28e91823..c091e4ba0c 100644
+--- a/Source/JavaScriptCore/aot/stubs/AOTStubAssembler.cpp
++++ b/Source/JavaScriptCore/aot/stubs/AOTStubAssembler.cpp
+@@ -804,7 +804,8 @@ void StubAssembler::testOnFlags32(GPRReg reg)
+ #if CPU(X86_64)
+     m_assembler.testl_rr(reg, reg);
+ #elif CPU(PPC64)
+-    AOT_NOT_YET_ON_PPC64();
++    // This writes r11, as every test on flags does on PPC64.
++    MacroAssembler::testOnFlags32(reg, reg);
+ #else
+     m_assembler.tst<32>(reg, reg);
+ #endif
+@@ -875,7 +876,7 @@ void StubAssembler::returnFlagsConstant(bool value)
+ #if CPU(X86_64)
+         m_assembler.testq_rr(instanceGPR, instanceGPR);
+ #elif CPU(PPC64)
+-        AOT_NOT_YET_ON_PPC64();
++        MacroAssembler::testOnFlags64(instanceGPR, instanceGPR);
+ #else
+         m_assembler.tst<64>(instanceGPR, instanceGPR);
+ #endif
+@@ -1003,7 +1004,8 @@ void StubAssembler::pollBeforeCall(Label returnSite)
+     loadLabelAddress(returnSite, ARM64Registers::x16);
+     emitStubCall(pollBeforeEntering(PollBeforeEnteringForm::Plain));
+ #elif CPU(PPC64)
+-    AOT_NOT_YET_ON_PPC64();
++    loadLabelAddress(returnSite, dataTempRegister);
++    emitStubCall(pollBeforeEntering(PollBeforeEnteringForm::Plain));
+ #else
+     loadLabelAddress(returnSite, s_scratchRegister);
+     push(s_scratchRegister);
+diff --git a/Source/JavaScriptCore/aot/stubs/AOTStubsCallAdapters.cpp b/Source/JavaScriptCore/aot/stubs/AOTStubsCallAdapters.cpp
+index 801c9e89fc..f3e86f1093 100644
+--- a/Source/JavaScriptCore/aot/stubs/AOTStubsCallAdapters.cpp
++++ b/Source/JavaScriptCore/aot/stubs/AOTStubsCallAdapters.cpp
+@@ -345,7 +345,9 @@ static void emitThrowFromAdapter(StubAssembler& jit, Label afterCall, StubKey ta
+ #if CPU(ARM64)
+     jit.loadLabelAddress(afterCall, CCallHelpers::linkRegister);
+ #elif CPU(PPC64)
+-    AOT_NOT_YET_ON_PPC64();
++    // The address of a label is taken through the link register, which that puts back: so it is set behind it.
++    jit.loadLabelAddress(afterCall, CCallHelpers::memoryTempRegister);
++    jit.m_assembler.mtlr(CCallHelpers::memoryTempRegister);
+ #else
+     jit.loadLabelAddress(afterCall, CCallHelpers::s_scratchRegister);
+     jit.push(CCallHelpers::s_scratchRegister);
+diff --git a/Source/JavaScriptCore/aot/stubs/AOTStubsCoroutineSuspension.cpp b/Source/JavaScriptCore/aot/stubs/AOTStubsCoroutineSuspension.cpp
+index a5131c9093..3b306a7876 100644
+--- a/Source/JavaScriptCore/aot/stubs/AOTStubsCoroutineSuspension.cpp
++++ b/Source/JavaScriptCore/aot/stubs/AOTStubsCoroutineSuspension.cpp
+@@ -336,7 +336,10 @@ static void emitReturnToCallerOfFunction(StubAssembler& jit, GPRReg scratch, Lab
+     jit.storePtr(scratch, Address(sp));
+     jit.ret();
+ #elif CPU(PPC64)
+-    AOT_NOT_YET_ON_PPC64();
++    // As ret(scratch) on ARM64: a jump that leaves the link register as it is.
++    jit.loadLabelAddress(returnToCallerOfFunction, scratch);
++    jit.m_assembler.mtctr(scratch);
++    jit.m_assembler.bctr();
+ #else
+     jit.loadLabelAddress(returnToCallerOfFunction, scratch);
+     jit.m_assembler.ret(scratch);
+diff --git a/Source/JavaScriptCore/aot/stubs/AOTStubsPolls.cpp b/Source/JavaScriptCore/aot/stubs/AOTStubsPolls.cpp
+index 900795e64d..93b1c97b2a 100644
+--- a/Source/JavaScriptCore/aot/stubs/AOTStubsPolls.cpp
++++ b/Source/JavaScriptCore/aot/stubs/AOTStubsPolls.cpp
+@@ -140,7 +140,18 @@ void generatePollAtLoop(StubAssembler& jit)
+     jit.emitFunctionEpilogue();
+     jit.jumpToStub(handleException(true));
+ #elif CPU(PPC64)
+-    AOT_NOT_YET_ON_PPC64();
++    // r11: a load at an offset that fits no instruction goes through r12.
++    constexpr GPRReg scratch = CCallHelpers::dataTempRegister;
++    jit.emitFunctionPrologue();
++    callPollSlow(jit);
++    jit.loadPtr(Address(instanceGPR, AOT_INSTANCE_OFFSET(vm)), scratch);
++    jit.loadPtr(Address(scratch, VM::exceptionOffset()), scratch);
++    jit.emitFunctionEpilogue();
++    jit.linkToStub(jit.branchTestPtr(CCallHelpers::NonZero, scratch), handleException(true));
++    if (jit.key().callerFrame() == CallerFrame::Frameless)
++        jit.emitFramelessCallerEpilogueAndReturn();
++    else
++        jit.returnToCaller();
+ #else
+     constexpr GPRReg scratch = ARM64Registers::x17;
+     jit.emitFunctionPrologue();
+@@ -176,7 +187,26 @@ void generatePollBeforeEntering(StubAssembler& jit)
+     doesNotFit.link(&jit);
+     jit.addPtr(TrustedImm32(sizeof(void*)), sp);
+ #elif CPU(PPC64)
+-    AOT_NOT_YET_ON_PPC64();
++    // The return address of the site comes in r11, as in x16 on ARM64. A comparison with a word of memory would load
++    // that word into r11, so the limit goes through r12.
++    constexpr GPRReg siteReturnAddress = CCallHelpers::dataTempRegister;
++    jit.loadPtr(StubAssembler::softStackLimitWord(), CCallHelpers::memoryTempRegister);
++    Jump doesNotFit = jit.branchPtr(CCallHelpers::Below, sp, CCallHelpers::memoryTempRegister);
++    jit.m_assembler.std(siteReturnAddress, -8, sp);
++    jit.m_assembler.addi(sp, sp, -16);
++    callPollBeforeEntering(jit, 2 * sizeof(void*));
++    constexpr GPRReg exception = siteReturnAddress;
++    jit.loadPtr(Address(instanceGPR, AOT_INSTANCE_OFFSET(vm)), exception);
++    jit.loadPtr(Address(exception, VM::exceptionOffset()), exception);
++    Jump hasThrown = jit.branchTestPtr(CCallHelpers::NonZero, exception);
++    emitPopLinkRegisterAndReturnToOldOne(jit);
++
++    hasThrown.link(&jit);
++    emitPopLinkRegister(jit);
++    jit.jumpToStub(handleException(false));
++
++    doesNotFit.link(&jit);
++    jit.m_assembler.mtlr(siteReturnAddress);
+ #else
+     constexpr GPRReg siteReturnAddress = ARM64Registers::x16;
+     Jump doesNotFit = jit.branchPtr(CCallHelpers::Below, sp, StubAssembler::softStackLimitWord());
+-- 
+2.56.1
+

@@ -1,0 +1,91 @@
+From fa00536de2d7cf8e03535b971fb1e9ab013a5ba7 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Trung=20L=C3=AA?= <8@tle.id.au>
+Date: Mon, 21 Dec 2026 06:34:29 +1100
+Subject: [PATCH 14/29] PPC64: r20 as one more stub register, and the review of
+ an array profile
+
+---
+ .../aot/stubs/AOTStubAssemblerOperationCalls.cpp         | 6 +++---
+ Source/JavaScriptCore/aot/stubs/AOTStubRegisters.h       | 5 ++++-
+ .../JavaScriptCore/aot/stubs/AOTStubsArrayCallbacks.cpp  | 4 ++--
+ Source/JavaScriptCore/aot/stubs/AOTStubsArrayHoles.cpp   | 9 +++++++++
+ 4 files changed, 18 insertions(+), 6 deletions(-)
+
+diff --git a/Source/JavaScriptCore/aot/stubs/AOTStubAssemblerOperationCalls.cpp b/Source/JavaScriptCore/aot/stubs/AOTStubAssemblerOperationCalls.cpp
+index 87ff640eee..00e5a9926a 100644
+--- a/Source/JavaScriptCore/aot/stubs/AOTStubAssemblerOperationCalls.cpp
++++ b/Source/JavaScriptCore/aot/stubs/AOTStubAssemblerOperationCalls.cpp
+@@ -453,14 +453,14 @@ void StubAssembler::emitOperationCallSavingRegisters(const CalledOperation& oper
+ {
+ #if CPU(PPC64)
+     // A C function keeps r14-r31 and f14-f31, as ELFv2 has it. But the entry of an operation may be a front end, which
+-    // is a stub and loses the stub temporaries in r24-r30. So the eight argument registers, those seven and f0-f13 are
+-    // saved. r0, r11 and r12 hold nothing over a call.
++    // is a stub and loses the stub temporaries in r24-r30 and r20. So the eight argument registers, those eight and
++    // f0-f13 are saved. r0, r11 and r12 hold nothing over a call.
+     RELEASE_ASSERT(key().callerFrame() != CallerFrame::Frameless);
+     constexpr GPRReg sp = stackPointerRegister;
+     constexpr GPRReg scratch = dataTempRegister;
+     static constexpr GPRReg saved[] = {
+         PPC64Registers::r3, PPC64Registers::r4, PPC64Registers::r5, PPC64Registers::r6, PPC64Registers::r7, PPC64Registers::r8, PPC64Registers::r9, PPC64Registers::r10,
+-        PPC64Registers::r24, PPC64Registers::r25, PPC64Registers::r26, PPC64Registers::r27, PPC64Registers::r28, PPC64Registers::r29, PPC64Registers::r30
++        PPC64Registers::r24, PPC64Registers::r25, PPC64Registers::r26, PPC64Registers::r27, PPC64Registers::r28, PPC64Registers::r29, PPC64Registers::r30, extraStubGPR
+     };
+     constexpr unsigned numberOfGPRs = std::size(saved);
+     constexpr unsigned numberOfVolatileFPRs = 14;
+diff --git a/Source/JavaScriptCore/aot/stubs/AOTStubRegisters.h b/Source/JavaScriptCore/aot/stubs/AOTStubRegisters.h
+index ad6623031b..53bf69952f 100644
+--- a/Source/JavaScriptCore/aot/stubs/AOTStubRegisters.h
++++ b/Source/JavaScriptCore/aot/stubs/AOTStubRegisters.h
+@@ -56,7 +56,10 @@ static_assert(!(suspensionClobberedGPRs.size() % 2));
+ #elif CPU(PPC64)
+ // The stub temporaries T9-T15 have no volatile registers to live in, so they take r24-r30: callee-saved in
+ // ELFv2 but, as r12 on x86-64, not saved by compiled code. Whatever enters compiled code from C saves them.
+-inline constexpr std::array<GPRReg, 7> unsavedCalleeSaveGPRs { PPC64Registers::r24, PPC64Registers::r25, PPC64Registers::r26, PPC64Registers::r27, PPC64Registers::r28, PPC64Registers::r29, PPC64Registers::r30 };
++// r20 is one more such register without a name among the stub registers: with the register of this in the seventh
++// argument register, a stub that ARM64 gives x4-x7 beside its temporaries is one register short (extraStubGPR).
++inline constexpr GPRReg extraStubGPR = PPC64Registers::r20;
++inline constexpr std::array<GPRReg, 8> unsavedCalleeSaveGPRs { PPC64Registers::r24, PPC64Registers::r25, PPC64Registers::r26, PPC64Registers::r27, PPC64Registers::r28, PPC64Registers::r29, PPC64Registers::r30, extraStubGPR };
+ inline constexpr std::array<GPRReg, 4> suspensionClobberedGPRs { PPC64Registers::r14, PPC64Registers::r15, PPC64Registers::r16, PPC64Registers::r17 };
+ inline constexpr std::array<FPRReg, 8> pinnedFPRsInFrameSavingFunctions { PPC64Registers::f14, PPC64Registers::f15, PPC64Registers::f16, PPC64Registers::f17, PPC64Registers::f18, PPC64Registers::f19, PPC64Registers::f20, PPC64Registers::f21 };
+ static_assert(!(suspensionClobberedGPRs.size() % 2));
+diff --git a/Source/JavaScriptCore/aot/stubs/AOTStubsArrayCallbacks.cpp b/Source/JavaScriptCore/aot/stubs/AOTStubsArrayCallbacks.cpp
+index 67ff034ea0..969c2cee55 100644
+--- a/Source/JavaScriptCore/aot/stubs/AOTStubsArrayCallbacks.cpp
++++ b/Source/JavaScriptCore/aot/stubs/AOTStubsArrayCallbacks.cpp
+@@ -85,10 +85,10 @@ CallbackRegisters CallbackRegisters::allocate(StubAssembler& jit)
+     result.cursor = registers.scratch;
+     result.place = result.callback;
+ #elif CPU(PPC64)
+-    // The seventh argument register is the register of this. The cursor takes the last stub temporary.
++    // The seventh argument register is the register of this, and these stubs use every stub temporary.
+     result.distance = argumentGPR(4);
+     result.end = argumentGPR(5);
+-    result.cursor = jit.allocateScratch(StubRegister::T15);
++    result.cursor = jit.clobberRegister(extraStubGPR);
+     result.place = argumentGPR(7);
+ #else
+     result.distance = argumentGPR(4);
+diff --git a/Source/JavaScriptCore/aot/stubs/AOTStubsArrayHoles.cpp b/Source/JavaScriptCore/aot/stubs/AOTStubsArrayHoles.cpp
+index 5e3586d5d8..1b6e125cbd 100644
+--- a/Source/JavaScriptCore/aot/stubs/AOTStubsArrayHoles.cpp
++++ b/Source/JavaScriptCore/aot/stubs/AOTStubsArrayHoles.cpp
+@@ -758,6 +758,15 @@ static Jump branchIfReviewDue(StubAssembler& jit, Address wordInProfile)
+ #if CPU(X86_64)
+     jit.add32(negatedAllocation, wordInProfile);
+     return Jump(jit.m_assembler.jCC(X86Assembler::ConditionAE));
++#elif CPU(PPC64)
++    // No carry of a 32-bit sum is to be had: the sum carries where the word was no less than one allocation, which is
++    // where the sum is below the negated allocation.
++    constexpr GPRReg word = CCallHelpers::memoryTempRegister;
++    RELEASE_ASSERT(MacroAssembler::isInt16(wordInProfile.offset) && wordInProfile.base != word);
++    jit.load32(wordInProfile, word);
++    jit.add32(negatedAllocation, word);
++    jit.store32(word, wordInProfile);
++    return jit.branch32(CCallHelpers::AboveOrEqual, word, negatedAllocation);
+ #else
+     Jump isNotDueForReview = jit.branchAdd32(CCallHelpers::Carry, negatedAllocation, wordInProfile);
+     Jump isDueForReview = jit.jump();
+-- 
+2.56.1
+

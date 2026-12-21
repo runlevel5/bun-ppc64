@@ -1,0 +1,350 @@
+From 67deebe60bd35cff4025c84fba9601d1ada9ce8c Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Trung=20L=C3=AA?= <8@tle.id.au>
+Date: Mon, 21 Dec 2026 14:08:46 +1100
+Subject: [PATCH 29/29] PPC64: what the review of the immediates found, and
+ tests that tell
+
+branchTest64 with a 32-bit mask is the form that was left building its
+immediate over the operand. The count of a shift or a rotation by a register
+is not put where the value is. clearBit64 rotates one instead of shifting it,
+and so leaves the memory temporary alone. A sampled thread gives its link
+register, without which no caller of a function without a frame is found.
+
+The test of operands in the data temporary runs each test of bits on its own,
+with values that tell a mask from its operand, and covers the forms of two
+operands, conditional moves of negative immediates and clearBit64.
+---
+ .../assembler/MacroAssemblerPPC64.h           |  72 ++++++-----
+ Source/JavaScriptCore/assembler/testmasm.cpp  | 120 +++++++++++++++---
+ .../runtime/SamplingProfiler.cpp              |   2 +
+ 3 files changed, 149 insertions(+), 45 deletions(-)
+
+diff --git a/Source/JavaScriptCore/assembler/MacroAssemblerPPC64.h b/Source/JavaScriptCore/assembler/MacroAssemblerPPC64.h
+index bdb20102db..959603f0a9 100644
+--- a/Source/JavaScriptCore/assembler/MacroAssemblerPPC64.h
++++ b/Source/JavaScriptCore/assembler/MacroAssemblerPPC64.h
+@@ -437,8 +437,8 @@ public:
+     }
+     void or64(TrustedImm32 imm, RegisterID src, RegisterID dest)
+     {
+-        RegisterID immediate = immediateRegisterAvoiding(src);   // sign-extend
+-        moveImmToScratch(int64_t(imm.m_value), immediate);
++        RegisterID immediate = immediateRegisterAvoiding(src);
++        moveImmToScratch(int64_t(imm.m_value), immediate);   // sign-extend
+         m_assembler.or_(dest, src, immediate);
+     }
+     void and64(TrustedImm32 imm, RegisterID src, RegisterID dest)
+@@ -517,16 +517,18 @@ public:
+         m_assembler.addi(stackPointerRegister, stackPointerRegister, stackSlotSize);
+     }
+ 
+-    // Conventions:
+-    // - r11 (dataTempRegister) and r12 (memoryTempRegister) are the scratches.
+-    // - r0 is a third one for an immediate or an offset where r11 holds an operand: any operation
+-    //   here may write it, so nothing keeps a value in r0 across one. It is never the base of an
+-    //   address or the source of addi, where it reads as zero.
+-    RegisterID immediateRegisterAvoiding(RegisterID operand)
++    static RegisterID immediateRegisterAvoiding(RegisterID operand)
+     {
+         return operand == dataTempRegister ? PPC64Registers::r0 : dataTempRegister;
+     }
+ 
++    // Conventions:
++    // - r11 (dataTempRegister) and r12 (memoryTempRegister) are the scratches.
++    // - r0 is a third one for an immediate or an offset where r11 holds an operand: any operation
++    //   here may write it, so nothing keeps a value in r0 across one. It is never the base of an
++    //   address or the source of addi, where it reads as zero, as it does where isel is given it
++    //   to choose zero.
++    // - A test writes what it masked to r11: a value that is tested there is lost.
+     // - Every 32-bit operation zero-extends its result to 64 bits, as x86
+     //   32-bit operations and ARM64 Wn writes do (and as offlineasm's i-ops do).
+     // - Compares set CR0 (LT = bit 0, GT = bit 1, EQ = bit 2); branches test
+@@ -963,8 +965,9 @@ public:
+     void lshift32(RegisterID shiftAmount, RegisterID dest) { lshift32(dest, shiftAmount, dest); }
+     void lshift32(RegisterID src, RegisterID shiftAmount, RegisterID dest)
+     {
+-        m_assembler.rlwinm(dataTempRegister, shiftAmount, 0, 27, 31);   // count & 31
+-        m_assembler.slw(dest, src, dataTempRegister);                    // slw zero-extends
++        RegisterID count = tempRegisterAvoiding(src);
++        m_assembler.rlwinm(count, shiftAmount, 0, 27, 31);   // count & 31
++        m_assembler.slw(dest, src, count);                    // slw zero-extends
+     }
+     void lshift32(TrustedImm32 imm, RegisterID dest) { lshift32(dest, imm, dest); }
+     void lshift32(RegisterID src, TrustedImm32 imm, RegisterID dest)
+@@ -975,8 +978,9 @@ public:
+     void rshift32(RegisterID shiftAmount, RegisterID dest) { rshift32(dest, shiftAmount, dest); }
+     void rshift32(RegisterID src, RegisterID shiftAmount, RegisterID dest)
+     {
+-        m_assembler.rlwinm(dataTempRegister, shiftAmount, 0, 27, 31);
+-        m_assembler.sraw(dest, src, dataTempRegister);
++        RegisterID count = tempRegisterAvoiding(src);
++        m_assembler.rlwinm(count, shiftAmount, 0, 27, 31);
++        m_assembler.sraw(dest, src, count);
+         zeroExtend32ToWordInternal(dest);                                // sraw sign-extends
+     }
+     void rshift32(TrustedImm32 imm, RegisterID dest) { rshift32(dest, imm, dest); }
+@@ -989,8 +993,9 @@ public:
+     void urshift32(RegisterID shiftAmount, RegisterID dest) { urshift32(dest, shiftAmount, dest); }
+     void urshift32(RegisterID src, RegisterID shiftAmount, RegisterID dest)
+     {
+-        m_assembler.rlwinm(dataTempRegister, shiftAmount, 0, 27, 31);
+-        m_assembler.srw(dest, src, dataTempRegister);                    // srw zero-extends
++        RegisterID count = tempRegisterAvoiding(src);
++        m_assembler.rlwinm(count, shiftAmount, 0, 27, 31);
++        m_assembler.srw(dest, src, count);                    // srw zero-extends
+     }
+     void urshift32(TrustedImm32 imm, RegisterID dest) { urshift32(dest, imm, dest); }
+     void urshift32(RegisterID src, TrustedImm32 imm, RegisterID dest)
+@@ -1220,8 +1225,9 @@ public:
+             m_assembler.andi_(dataTempRegister, reg, uint16_t(mask.m_value));
+             return branchOnAndiResult(cond);
+         }
+-        moveImmToScratch(int64_t(mask.m_value), dataTempRegister);
+-        return branchTest64(cond, reg, dataTempRegister);
++        RegisterID immediate = immediateRegisterAvoiding(reg);
++        moveImmToScratch(int64_t(mask.m_value), immediate);
++        return branchTest64(cond, reg, immediate);
+     }
+     // Tests bit (bit mod 64) of reg, as x86's bt does.
+     Jump branchTestBit64(ResultCondition cond, RegisterID reg, RegisterID bit)
+@@ -2182,9 +2188,10 @@ public:
+     {
+         if (scratchForMask == InvalidGPRReg)
+             scratchForMask = dataTempRegister;
+-        m_assembler.rldicl(memoryTempRegister, bitToClear, 0, 58);
++        ASSERT(scratchForMask != dest && scratchForMask != bitToClear && scratchForMask != PPC64Registers::r0);
++        // The rotation reads the low six bits of the count alone, and one rotated is one shifted.
+         m_assembler.addi(scratchForMask, PPC64Registers::r0, 1);
+-        m_assembler.sld(scratchForMask, scratchForMask, memoryTempRegister);
++        m_assembler.rldcl(scratchForMask, scratchForMask, bitToClear, 0);
+         m_assembler.andc(dest, dest, scratchForMask);
+     }
+     void clearBits64WithMask(RegisterID mask, RegisterID dest, ClearBitsAttributes = ClearBitsAttributes::OKToClobberMask)
+@@ -2323,8 +2330,8 @@ public:
+     // an f32 lane is single format, so scalar <-> lane moves go through
+     // xscvdpspn / xscvspdpn (non-signalling, NaN payloads preserved).
+     //
+-    // GPR scratch: dataTempRegister (r11) and memoryTempRegister (r12) only,
+-    // as everywhere else in this file. No vector operation uses fpTempRegister.
++    // GPR scratch: dataTempRegister (r11) and memoryTempRegister (r12) only.
++    // No vector operation uses fpTempRegister.
+     // =====================================================================
+     using VRegisterID = PPC64Registers::VRegisterID;
+     static constexpr uint32_t vsr(FPRegisterID r) { return static_cast<uint32_t>(r); }
+@@ -3835,8 +3842,9 @@ public:
+     void lshift64(RegisterID shiftAmount, RegisterID dest) { lshift64(dest, shiftAmount, dest); }
+     void lshift64(RegisterID src, RegisterID shiftAmount, RegisterID dest)
+     {
+-        m_assembler.rldicl(dataTempRegister, shiftAmount, 0, 58);   // count & 63
+-        m_assembler.sld(dest, src, dataTempRegister);
++        RegisterID count = tempRegisterAvoiding(src);
++        m_assembler.rldicl(count, shiftAmount, 0, 58);   // count & 63
++        m_assembler.sld(dest, src, count);
+     }
+ 
+     void rshift64(TrustedImm32 imm, RegisterID dest) { m_assembler.sradi(dest, dest, imm.m_value & 63); }
+@@ -3844,8 +3852,9 @@ public:
+     void rshift64(RegisterID shiftAmount, RegisterID dest) { rshift64(dest, shiftAmount, dest); }
+     void rshift64(RegisterID src, RegisterID shiftAmount, RegisterID dest)
+     {
+-        m_assembler.rldicl(dataTempRegister, shiftAmount, 0, 58);
+-        m_assembler.srad(dest, src, dataTempRegister);
++        RegisterID count = tempRegisterAvoiding(src);
++        m_assembler.rldicl(count, shiftAmount, 0, 58);
++        m_assembler.srad(dest, src, count);
+     }
+ 
+     void urshift64(TrustedImm32 imm, RegisterID dest) { urshift64(dest, imm, dest); }
+@@ -3860,8 +3869,9 @@ public:
+     void urshift64(RegisterID shiftAmount, RegisterID dest) { urshift64(dest, shiftAmount, dest); }
+     void urshift64(RegisterID src, RegisterID shiftAmount, RegisterID dest)
+     {
+-        m_assembler.rldicl(dataTempRegister, shiftAmount, 0, 58);
+-        m_assembler.srd(dest, src, dataTempRegister);
++        RegisterID count = tempRegisterAvoiding(src);
++        m_assembler.rldicl(count, shiftAmount, 0, 58);
++        m_assembler.srd(dest, src, count);
+     }
+ 
+     void rotateRight64(TrustedImm32 imm, RegisterID dest)
+@@ -3877,8 +3887,9 @@ public:
+     {
+         // rldcl uses only the low 6 bits of the rotate operand, so 64 - amount
+         // wraps correctly for amount == 0 (64 -> 0) and for amount >= 64.
+-        m_assembler.subfic(dataTempRegister, shiftAmount, 64);
+-        m_assembler.rldcl(dest, src, dataTempRegister, 0);
++        RegisterID count = tempRegisterAvoiding(src);
++        m_assembler.subfic(count, shiftAmount, 64);
++        m_assembler.rldcl(dest, src, count, 0);
+     }
+ 
+     // rotr32(n) = rotl32(32 - n). rlwinm/rlwnm rotate the low word and clear
+@@ -3893,8 +3904,9 @@ public:
+     {
+         // rlwnm uses only the low 5 bits of the rotate operand, so 32 - amount
+         // wraps correctly for amount == 0 (32 -> 0) and for amount >= 32.
+-        m_assembler.subfic(dataTempRegister, shiftAmount, 32);
+-        m_assembler.rlwnm(dest, src, dataTempRegister, 0, 31);
++        RegisterID count = tempRegisterAvoiding(src);
++        m_assembler.subfic(count, shiftAmount, 32);
++        m_assembler.rlwnm(dest, src, count, 0, 31);
+     }
+ 
+     void not64(RegisterID srcDest) { m_assembler.nor(srcDest, srcDest, srcDest); }
+diff --git a/Source/JavaScriptCore/assembler/testmasm.cpp b/Source/JavaScriptCore/assembler/testmasm.cpp
+index ff87c07c37..9ee870a1d5 100644
+--- a/Source/JavaScriptCore/assembler/testmasm.cpp
++++ b/Source/JavaScriptCore/assembler/testmasm.cpp
+@@ -8103,24 +8103,73 @@ static void testOperandsInDataTempRegister()
+             CHECK_EQ(run([&](CCallHelpers& jit) { jit.mul32(Imm32(immediate), temp, dest); }), static_cast<uint64_t>(low * bits));
+             CHECK_EQ(run([&](CCallHelpers& jit) { jit.sub32(Imm32(immediate), temp, dest); }), static_cast<uint64_t>(bits - low));
+         }
+-        // What is tested, and the count of a shift.
+-        for (auto condition : { CCallHelpers::Zero, CCallHelpers::NonZero }) {
++        // The forms of two operands, where the operand is the result.
++        {
++            auto runOnTemp = [&](auto emit) {
++                GPRReg gprs[] = { temp };
++                MacroOperands operands;
++                operands.values[0] = value;
++                return runOnOperands(operands, gprs, { }, [&](CCallHelpers& jit) { emit(jit); }).values[0];
++            };
++            using Imm32 = CCallHelpers::TrustedImm32;
++            using Imm64 = CCallHelpers::TrustedImm64;
++            CHECK_EQ(runOnTemp([&](CCallHelpers& jit) { jit.and64(Imm32(immediate), temp); }), value & static_cast<uint64_t>(wide));
++            CHECK_EQ(runOnTemp([&](CCallHelpers& jit) { jit.or64(Imm32(immediate), temp); }), value | static_cast<uint64_t>(wide));
++            CHECK_EQ(runOnTemp([&](CCallHelpers& jit) { jit.xor64(Imm32(immediate), temp); }), value ^ static_cast<uint64_t>(wide));
++            CHECK_EQ(runOnTemp([&](CCallHelpers& jit) { jit.and64(Imm64(wider), temp); }), value & static_cast<uint64_t>(wider));
++            CHECK_EQ(runOnTemp([&](CCallHelpers& jit) { jit.or64(Imm64(wider), temp); }), value | static_cast<uint64_t>(wider));
++            CHECK_EQ(runOnTemp([&](CCallHelpers& jit) { jit.xor64(Imm64(wider), temp); }), value ^ static_cast<uint64_t>(wider));
++            CHECK_EQ(runOnTemp([&](CCallHelpers& jit) { jit.add64(Imm64(wider), temp); }), value + static_cast<uint64_t>(wider));
++            CHECK_EQ(runOnTemp([&](CCallHelpers& jit) { jit.sub64(Imm64(wider), temp); }), value - static_cast<uint64_t>(wider));
++        }
++        // What is tested. A test leaves what it masked in that register, so each runs on its own.
++        for (uint64_t tested : std::initializer_list<uint64_t> { value, 0x0000000055667788ull, 0xffffffff00000000ull, 0ull }) {
++            for (auto condition : { CCallHelpers::Zero, CCallHelpers::NonZero }) {
++                auto wasTaken = [&](auto emitBranch) {
++                    GPRReg gprs[] = { temp, other };
++                    MacroOperands operands;
++                    operands.values[0] = tested;
++                    operands.values[1] = 0;
++                    return runOnOperands(operands, gprs, { }, [&](CCallHelpers& jit) {
++                        auto taken = emitBranch(jit);
++                        jit.or64(CCallHelpers::TrustedImm32(1), other);
++                        taken.link(&jit);
++                    }).values[1] == 0;
++                };
++                auto setByTest = [&](auto emitTest) {
++                    GPRReg gprs[] = { temp, other };
++                    MacroOperands operands;
++                    operands.values[0] = tested;
++                    operands.values[1] = 42;
++                    return runOnOperands(operands, gprs, { }, [&](CCallHelpers& jit) { emitTest(jit); }).values[1];
++                };
++                const bool isZero32 = !(static_cast<uint32_t>(tested) & static_cast<uint32_t>(immediate));
++                const bool isZero64 = !(tested & static_cast<uint64_t>(wide));
++                const bool isZeroWider = !(tested & static_cast<uint64_t>(wider));
++                const bool wantsZero = condition == CCallHelpers::Zero;
++                CHECK_EQ(wasTaken([&](CCallHelpers& jit) { return jit.branchTest32(condition, temp, CCallHelpers::TrustedImm32(immediate)); }), wantsZero == isZero32);
++                CHECK_EQ(wasTaken([&](CCallHelpers& jit) { return jit.branchTest64(condition, temp, CCallHelpers::TrustedImm32(immediate)); }), wantsZero == isZero64);
++                CHECK_EQ(wasTaken([&](CCallHelpers& jit) { return jit.branchTest64(condition, temp, CCallHelpers::TrustedImm64(wider)); }), wantsZero == isZeroWider);
++                CHECK_EQ(setByTest([&](CCallHelpers& jit) { jit.test32(condition, temp, CCallHelpers::TrustedImm32(immediate), other); }), static_cast<uint64_t>(wantsZero == isZero32));
++                CHECK_EQ(setByTest([&](CCallHelpers& jit) { jit.test64(condition, temp, CCallHelpers::TrustedImm32(immediate), other); }), static_cast<uint64_t>(wantsZero == isZero64));
++            }
++        }
++        // The value that is shifted by a count in a register, and the count of a shift of an immediate.
++        for (uint64_t count : { 0ull, 1ull, 5ull, 31ull, 33ull, 63ull }) {
+             GPRReg gprs[] = { temp, other };
+             MacroOperands operands;
+             operands.values[0] = value;
+-            operands.values[1] = 0;
+-            auto result = runOnOperands(operands, gprs, { }, [&](CCallHelpers& jit) {
+-                auto taken32 = jit.branchTest32(condition, temp, CCallHelpers::TrustedImm32(immediate));
+-                jit.or64(CCallHelpers::TrustedImm32(1), other);
+-                taken32.link(&jit);
+-                auto taken64 = jit.branchTest64(condition, temp, CCallHelpers::TrustedImm32(immediate));
+-                jit.or64(CCallHelpers::TrustedImm32(2), other);
+-                taken64.link(&jit);
+-            });
+-            bool isZero32 = !(static_cast<uint32_t>(value) & static_cast<uint32_t>(immediate));
+-            bool isZero64 = !(value & static_cast<uint64_t>(wide));
+-            uint64_t expected = ((condition == CCallHelpers::Zero) == isZero32 ? 0 : 1) | ((condition == CCallHelpers::Zero) == isZero64 ? 0 : 2);
+-            CHECK_EQ(result.values[1], expected);
++            operands.values[1] = count;
++            const uint32_t low = static_cast<uint32_t>(value);
++            auto shifted = [&](auto emit) { return runOnOperands(operands, gprs, { }, [&](CCallHelpers& jit) { emit(jit); }).values[0]; };
++            CHECK_EQ(shifted([&](CCallHelpers& jit) { jit.lshift64(temp, other, temp); }), value << (count & 63));
++            CHECK_EQ(shifted([&](CCallHelpers& jit) { jit.urshift64(temp, other, temp); }), value >> (count & 63));
++            CHECK_EQ(shifted([&](CCallHelpers& jit) { jit.rshift64(temp, other, temp); }), static_cast<uint64_t>(static_cast<int64_t>(value) >> (count & 63)));
++            CHECK_EQ(shifted([&](CCallHelpers& jit) { jit.lshift32(temp, other, temp); }), static_cast<uint64_t>(static_cast<uint32_t>(low << (count & 31))));
++            CHECK_EQ(shifted([&](CCallHelpers& jit) { jit.urshift32(temp, other, temp); }), static_cast<uint64_t>(low >> (count & 31)));
++            CHECK_EQ(shifted([&](CCallHelpers& jit) { jit.rshift32(temp, other, temp); }), static_cast<uint64_t>(static_cast<uint32_t>(static_cast<int32_t>(low) >> (count & 31))));
++            CHECK_EQ(shifted([&](CCallHelpers& jit) { jit.rotateRight64(temp, other, temp); }), std::rotr(value, static_cast<int>(count & 63)));
++            CHECK_EQ(shifted([&](CCallHelpers& jit) { jit.rotateRight32(temp, other, temp); }), static_cast<uint64_t>(std::rotr(low, static_cast<int>(count & 31))));
+         }
+         for (uint64_t count : { 0ull, 1ull, 5ull, 31ull, 33ull }) {
+             GPRReg gprs[] = { temp, other };
+@@ -8135,6 +8184,47 @@ static void testOperandsInDataTempRegister()
+             CHECK_EQ(runOnOperands(operands, gprs, { }, [&](CCallHelpers& jit) { jit.lshift64(CCallHelpers::TrustedImm32(immediate), temp, other); }).values[1], static_cast<uint64_t>(wide) << (count & 63));
+         }
+     }
++    for (int32_t thenValue : { 42, -42, std::numeric_limits<int32_t>::min() }) {
++        for (uint64_t tested : { 0ull, 4ull }) {
++            GPRReg gprs[] = { other, index };
++            MacroOperands operands;
++            operands.values[0] = tested;
++            operands.values[1] = 7;
++            const uint64_t ifNonZero = tested ? static_cast<uint64_t>(static_cast<uint32_t>(thenValue)) : 7ull;
++            CHECK_EQ(runOnOperands(operands, gprs, { }, [&](CCallHelpers& jit) {
++                jit.moveConditionallyTest32(CCallHelpers::NonZero, other, CCallHelpers::TrustedImm32(4), CCallHelpers::TrustedImm32(thenValue), index, index);
++            }).values[1], ifNonZero);
++            CHECK_EQ(runOnOperands(operands, gprs, { }, [&](CCallHelpers& jit) {
++                jit.moveConditionallyTest32(CCallHelpers::NonZero, other, other, CCallHelpers::TrustedImm32(thenValue), index, index);
++            }).values[1], ifNonZero);
++            CHECK_EQ(runOnOperands(operands, gprs, { }, [&](CCallHelpers& jit) {
++                jit.moveConditionally32(CCallHelpers::Equal, other, CCallHelpers::TrustedImm32(4), CCallHelpers::TrustedImm32(thenValue), index, index);
++            }).values[1], ifNonZero);
++        }
++    }
++    for (uint64_t bit : { 0ull, 1ull, 31ull, 32ull, 63ull, 64ull, 70ull }) {
++        const uint64_t cleared = ~0ull & ~(1ull << (bit & 63));
++        {
++            GPRReg gprs[] = { other, index };
++            MacroOperands operands;
++            operands.values[0] = bit;
++            operands.values[1] = ~0ull;
++            CHECK_EQ(runOnOperands(operands, gprs, { }, [&](CCallHelpers& jit) { jit.clearBit64(other, index); }).values[1], cleared);
++        }
++        {
++            GPRReg gprs[] = { temp, index };
++            MacroOperands operands;
++            operands.values[0] = bit;
++            operands.values[1] = ~0ull;
++            CHECK_EQ(runOnOperands(operands, gprs, { }, [&](CCallHelpers& jit) { jit.clearBit64(temp, index, other); }).values[1], cleared);
++        }
++        {
++            GPRReg gprs[] = { other };
++            MacroOperands operands;
++            operands.values[0] = bit;
++            CHECK_EQ(runOnOperands(operands, gprs, { }, [&](CCallHelpers& jit) { jit.clearBit64(other, other); }).values[0], bit & ~(1ull << (bit & 63)));
++        }
++    }
+     // The address of an element where the base or the result is that register.
+     for (int32_t offset : { 0, 8, 0x7fff, 0x8000, 100000, -100000 }) {
+         for (auto scale : { CCallHelpers::TimesOne, CCallHelpers::TimesEight }) {
+diff --git a/Source/JavaScriptCore/runtime/SamplingProfiler.cpp b/Source/JavaScriptCore/runtime/SamplingProfiler.cpp
+index 95300062b5..d1f1385d8c 100644
+--- a/Source/JavaScriptCore/runtime/SamplingProfiler.cpp
++++ b/Source/JavaScriptCore/runtime/SamplingProfiler.cpp
+@@ -539,6 +539,8 @@ static void* linkRegisterOf(const PlatformRegisters& registers)
+     return reinterpret_cast<void*>(static_cast<uintptr_t>(registers.Lr));
+ #elif OS(FREEBSD) && CPU(ARM64)
+     return reinterpret_cast<void*>(static_cast<uintptr_t>(registers.machineContext.mc_gpregs.gp_lr));
++#elif OS(LINUX) && CPU(PPC64)
++    return MachineContext::linkRegister(registers).untaggedPtr();
+ #else
+     UNUSED_PARAM(registers);
+     return nullptr;
+-- 
+2.56.1
+

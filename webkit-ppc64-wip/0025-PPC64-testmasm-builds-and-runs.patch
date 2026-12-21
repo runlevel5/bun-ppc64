@@ -1,0 +1,105 @@
+From 13574f191167157acb6b69a6f124bc465e813b3b Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Trung=20L=C3=AA?= <8@tle.id.au>
+Date: Mon, 21 Dec 2026 12:38:28 +1100
+Subject: [PATCH 25/29] PPC64: testmasm builds and runs
+
+---
+ .../assembler/MacroAssemblerPPC64.h           | 36 +++++++++++++++++++
+ Source/JavaScriptCore/assembler/testmasm.cpp  | 12 +++++++
+ 2 files changed, 48 insertions(+)
+
+diff --git a/Source/JavaScriptCore/assembler/MacroAssemblerPPC64.h b/Source/JavaScriptCore/assembler/MacroAssemblerPPC64.h
+index 66c663581b..368513b772 100644
+--- a/Source/JavaScriptCore/assembler/MacroAssemblerPPC64.h
++++ b/Source/JavaScriptCore/assembler/MacroAssemblerPPC64.h
+@@ -2118,6 +2118,42 @@ public:
+         moveConditionallyImpl({ b.bo, b.bi }, thenCase, elseCase, dest, [&] { emitTest32ToCR0(left, mask); });
+     }
+ 
++    // dest = (test) ? thenImm : elseCase. As moveConditionally32 with an immediate for the then case: the test
++    // comes first, since its mask may go through dataTempRegister, where the immediate then waits. The moves
++    // that build the immediate leave CR0 alone.
++    void moveConditionallyTest32(ResultCondition cond, RegisterID left, RegisterID mask, TrustedImm32 thenImm, RegisterID elseCase, RegisterID dest)
++    {
++        ASSERT(elseCase != dataTempRegister);
++        BranchBitsRC b = testBranchBitsFor(cond);
++        moveConditionallyImpl({ b.bo, b.bi }, dataTempRegister, elseCase, dest, [&] {
++            emitTest32ToCR0(left, mask);
++            moveImmToScratch(int64_t(thenImm.m_value), dataTempRegister);
++        });
++    }
++    void moveConditionallyTest32(ResultCondition cond, RegisterID left, TrustedImm32 mask, TrustedImm32 thenImm, RegisterID elseCase, RegisterID dest)
++    {
++        ASSERT(elseCase != dataTempRegister);
++        BranchBitsRC b = testBranchBitsFor(cond);
++        moveConditionallyImpl({ b.bo, b.bi }, dataTempRegister, elseCase, dest, [&] {
++            emitTest32ToCR0(left, mask);
++            moveImmToScratch(int64_t(thenImm.m_value), dataTempRegister);
++        });
++    }
++
++    // dest = src & ~mask. andc reads the mask and writes only dest, so the mask is kept whatever is asked.
++    enum class ClearBitsAttributes {
++        OKToClobberMask,
++        MustPreserveMask
++    };
++    void clearBits64WithMask(RegisterID mask, RegisterID dest, ClearBitsAttributes = ClearBitsAttributes::OKToClobberMask)
++    {
++        clearBits64WithMask(dest, mask, dest);
++    }
++    void clearBits64WithMask(RegisterID src, RegisterID mask, RegisterID dest, ClearBitsAttributes = ClearBitsAttributes::OKToClobberMask)
++    {
++        m_assembler.andc(dest, src, mask);
++    }
++
+     // --- Carry access for the B3 CheckAdd recovery path -----------------
+     // Valid after an instruction that maintains XER.CA: the branchAdd64
+     // overflow emitters use addc, and branchAdd32's overflow form seeds CA via
+diff --git a/Source/JavaScriptCore/assembler/testmasm.cpp b/Source/JavaScriptCore/assembler/testmasm.cpp
+index cfe3b1ded2..bcb1a30fa6 100644
+--- a/Source/JavaScriptCore/assembler/testmasm.cpp
++++ b/Source/JavaScriptCore/assembler/testmasm.cpp
+@@ -8018,7 +8018,12 @@ static MacroOperands runOnOperands(MacroOperands operands, std::span<const GPRRe
+     policy.features = features;
+     jit.setPolicy(policy);
+     emitFunctionPrologue(jit);
++#if CPU(PPC64)
++    // The register that keeps the operands is one that a C function keeps for its caller.
++    jit.pushPair(operandsGPR, GPRInfo::nonPreservedNonArgumentGPR0);
++#else
+     jit.pushPair(operandsGPR, operandsGPR);
++#endif
+     for (unsigned i = 0; i < fprs.size(); ++i)
+         jit.loadVector(CCallHelpers::Address(operandsGPR, OBJECT_OFFSETOF(MacroOperands, vectors) + i * sizeof(v128_t)), fprs[i]);
+     for (unsigned i = 0; i < gprs.size(); ++i)
+@@ -8030,6 +8035,9 @@ static MacroOperands runOnOperands(MacroOperands operands, std::span<const GPRRe
+         jit.store64(gprs[i], CCallHelpers::Address(savedGPR, OBJECT_OFFSETOF(MacroOperands, values) + i * sizeof(uint64_t)));
+     for (unsigned i = 0; i < fprs.size(); ++i)
+         jit.storeVector(fprs[i], CCallHelpers::Address(savedGPR, OBJECT_OFFSETOF(MacroOperands, vectors) + i * sizeof(v128_t)));
++#if CPU(PPC64)
++    jit.load64(CCallHelpers::Address(CCallHelpers::stackPointerRegister, sizeof(void*)), savedGPR);
++#endif
+     jit.addPtr(CCallHelpers::TrustedImm32(2 * sizeof(void*)), CCallHelpers::stackPointerRegister);
+     emitFunctionEpilogue(jit);
+     jit.ret();
+@@ -12747,6 +12755,8 @@ void checkPerAssemblerFeatures()
+     CHECK_EQ(supportsQueriedFeature(baseline), false);
+ }
+ 
++#endif // CPU(X86_64) || CPU(ARM64)
++
+ template<typename T, typename Emit, typename... Arguments>
+ T runWithFeatures(CPUFeatureSet features, const Emit& emit, Arguments... arguments)
+ {
+@@ -12759,6 +12769,8 @@ T runWithFeatures(CPUFeatureSet features, const Emit& emit, Arguments... argumen
+     return invoke<T>(FINALIZE_CODE(linkBuffer, JSEntryPtrTag, nullptr, "testmasm code for a feature set"), arguments...);
+ }
+ 
++#if CPU(X86_64) || CPU(ARM64)
++
+ template<typename Emit, typename Argument, typename T>
+ void checkEmitterFollowsFeature(CPUFeatureSet baseline, CPUFeature feature, const Emit& emit, Argument argument, T expected)
+ {
+-- 
+2.56.1
+

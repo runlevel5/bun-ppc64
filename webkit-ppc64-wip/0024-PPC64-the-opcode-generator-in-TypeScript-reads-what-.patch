@@ -1,0 +1,27 @@
+From 71636d8453c151599c226b63ba3bd7a5a27cbfc7 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Trung=20L=C3=AA?= <8@tle.id.au>
+Date: Mon, 21 Dec 2026 12:08:02 +1100
+Subject: [PATCH 24/29] PPC64: the opcode generator in TypeScript reads what
+ the one in Ruby reads
+
+---
+ Source/JavaScriptCore/b3/air/opcode_generator.ts | 3 ++-
+ 1 file changed, 2 insertions(+), 1 deletion(-)
+
+diff --git a/Source/JavaScriptCore/b3/air/opcode_generator.ts b/Source/JavaScriptCore/b3/air/opcode_generator.ts
+index 17a7b11d45..952ab1b244 100644
+--- a/Source/JavaScriptCore/b3/air/opcode_generator.ts
++++ b/Source/JavaScriptCore/b3/air/opcode_generator.ts
+@@ -116,7 +116,8 @@ const archsByName = new Map([
+   ["arm64e", ["ARM64E"]],
+   ["arm64_lse", ["ARM64_LSE"]],
+   ["arm64_sha3", ["ARM64_SHA3"]],
+-  ["64", ["X86_64", "ARM64"]],
++  ["ppc64", ["PPC64"]],
++  ["64", ["X86_64", "ARM64", "PPC64"]],
+ ]);
+ 
+ const widths = new Set(["8", "16", "32", "64", "Ptr", "128"]);
+-- 
+2.56.1
+

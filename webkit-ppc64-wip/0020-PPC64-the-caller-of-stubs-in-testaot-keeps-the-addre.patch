@@ -1,0 +1,26 @@
+From 0941c6f56b8729682cc601e4fda488c739c43404 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Trung=20L=C3=AA?= <8@tle.id.au>
+Date: Mon, 21 Dec 2026 10:16:20 +1100
+Subject: [PATCH 20/29] PPC64: the caller of stubs in testaot keeps the address
+ of the stub out of r11
+
+---
+ Source/JavaScriptCore/aot/tests/AOTStubRunner.h | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/Source/JavaScriptCore/aot/tests/AOTStubRunner.h b/Source/JavaScriptCore/aot/tests/AOTStubRunner.h
+index 7e5821c9df..e8d948d8eb 100644
+--- a/Source/JavaScriptCore/aot/tests/AOTStubRunner.h
++++ b/Source/JavaScriptCore/aot/tests/AOTStubRunner.h
+@@ -451,7 +451,7 @@ inline std::optional<GPRReg> StubRunner::registerThatHoldsAddressOfStub(const St
+     bool takesScratchRegister = passesImmediate && containsRegister(RegisterSet::macroClobberedGPRs(), *signature.immediate);
+     for (unsigned i = 0; i < signature.numberOfOperands; ++i)
+         takesScratchRegister |= containsRegister(RegisterSet::macroClobberedGPRs(), signature.operands[i]);
+-    if (!isARM64() || !takesScratchRegister)
++    if (isX86_64() || !takesScratchRegister)
+         return std::nullopt;
+     GPRReg reg = namesRegister(signature, gprOf(StubRegister::T15)) ? gprOf(StubRegister::T14) : gprOf(StubRegister::T15);
+     AOT_TEST_CHECK(!namesRegister(signature, reg) && !signature.usesCallConvention);
+-- 
+2.56.1
+

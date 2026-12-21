@@ -1,0 +1,68 @@
+From 51e0b09191478ab4ecd8a1b0f329ad0763615686 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Trung=20L=C3=AA?= <8@tle.id.au>
+Date: Mon, 21 Dec 2026 10:03:06 +1100
+Subject: [PATCH 19/29] PPC64: the callers of AOT stubs in testaot load the tag
+ registers
+
+---
+ Source/JavaScriptCore/aot/tests/AOTCoroutineJobTests.cpp | 2 +-
+ Source/JavaScriptCore/aot/tests/AOTMachineTesting.cpp    | 2 +-
+ Source/JavaScriptCore/aot/tests/AOTStubRunner.h          | 2 +-
+ Source/JavaScriptCore/aot/tests/AOTStubTests.cpp         | 2 +-
+ 4 files changed, 4 insertions(+), 4 deletions(-)
+
+diff --git a/Source/JavaScriptCore/aot/tests/AOTCoroutineJobTests.cpp b/Source/JavaScriptCore/aot/tests/AOTCoroutineJobTests.cpp
+index 48721f3d81..6f9305b084 100644
+--- a/Source/JavaScriptCore/aot/tests/AOTCoroutineJobTests.cpp
++++ b/Source/JavaScriptCore/aot/tests/AOTCoroutineJobTests.cpp
+@@ -263,7 +263,7 @@ static void emitEntryFromC(StubAssembler& jit, std::span<const GPRReg> calleeSav
+     for (size_t i = 0; i < calleeSaves.size(); ++i)
+         jit.storePtr(calleeSaves[i], calleeSaveSlot(i));
+     jit.move(GPRInfo::argumentGPR0, instanceGPR);
+-#if CPU(ARM64)
++#if CPU(ARM64) || CPU(PPC64)
+     jit.emitMaterializeTagCheckRegisters();
+ #endif
+ }
+diff --git a/Source/JavaScriptCore/aot/tests/AOTMachineTesting.cpp b/Source/JavaScriptCore/aot/tests/AOTMachineTesting.cpp
+index d4ecc6fa7f..636eaf0d4e 100644
+--- a/Source/JavaScriptCore/aot/tests/AOTMachineTesting.cpp
++++ b/Source/JavaScriptCore/aot/tests/AOTMachineTesting.cpp
+@@ -167,7 +167,7 @@ static MacroAssemblerCodeRef<JSEntryPtrTag> compileTestWrapper(uint8_t* entry, v
+ 
+     jit.move(CCallHelpers::TrustedImmPtr(instance), instanceGPR);
+     jit.move(CCallHelpers::TrustedImm32(0), cellCageBaseGPR);
+-#if CPU(ARM64)
++#if CPU(ARM64) || CPU(PPC64)
+     jit.emitMaterializeTagCheckRegisters();
+ #endif
+     jit.move(CCallHelpers::TrustedImmPtr(tagCodePtr<JITThunkPtrTag>(entry)), scratchGPR);
+diff --git a/Source/JavaScriptCore/aot/tests/AOTStubRunner.h b/Source/JavaScriptCore/aot/tests/AOTStubRunner.h
+index 1f9e55d9e3..7e5821c9df 100644
+--- a/Source/JavaScriptCore/aot/tests/AOTStubRunner.h
++++ b/Source/JavaScriptCore/aot/tests/AOTStubRunner.h
+@@ -465,7 +465,7 @@ inline void StubRunner::emitStubCall(CCallHelpers& jit, const StubSignature& sig
+     for (unsigned i = 1; i <= numberOfWordsMarkedBelowCaller; ++i)
+         jit.store64(GPRInfo::regT0, CCallHelpers::Address(CCallHelpers::stackPointerRegister, -static_cast<int32_t>(i * sizeof(CPURegister))));
+     jit.move(CCallHelpers::TrustedImm32(0), GPRInfo::regT0);
+-#if CPU(ARM64)
++#if CPU(ARM64) || CPU(PPC64)
+     jit.emitMaterializeTagCheckRegisters();
+ #endif
+     jit.loadPtr(CCallHelpers::Address(instanceGPR, AOT_INSTANCE_OFFSET(cellCageBase)), cellCageBaseGPR);
+diff --git a/Source/JavaScriptCore/aot/tests/AOTStubTests.cpp b/Source/JavaScriptCore/aot/tests/AOTStubTests.cpp
+index b6284b8e55..29230b6c88 100644
+--- a/Source/JavaScriptCore/aot/tests/AOTStubTests.cpp
++++ b/Source/JavaScriptCore/aot/tests/AOTStubTests.cpp
+@@ -910,7 +910,7 @@ static RegistersAtSite callStubAtSite(StubRunner& runner, StubKey key)
+         jit.storePtr(savedRegisters[index], slotOf(index));
+     jit.storePtr(GPRInfo::argumentGPR1, slotOf(slotOfAnswer));
+     jit.move(GPRInfo::argumentGPR0, instanceGPR);
+-#if CPU(ARM64)
++#if CPU(ARM64) || CPU(PPC64)
+     jit.emitMaterializeTagCheckRegisters();
+ #endif
+     jit.loadPtr(CCallHelpers::Address(instanceGPR, AOT_INSTANCE_OFFSET(cellCageBase)), cellCageBaseGPR);
+-- 
+2.56.1
+

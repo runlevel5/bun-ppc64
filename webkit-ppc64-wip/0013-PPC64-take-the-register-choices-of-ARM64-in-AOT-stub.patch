@@ -1,0 +1,166 @@
+From 4e378b227dc9ddad72df62a5a86947ca5c130694 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Trung=20L=C3=AA?= <8@tle.id.au>
+Date: Mon, 21 Dec 2026 06:21:17 +1100
+Subject: [PATCH 13/29] PPC64: take the register choices of ARM64 in AOT stubs
+
+---
+ Source/JavaScriptCore/aot/stubs/AOTStubAssembler.cpp        | 4 ++--
+ Source/JavaScriptCore/aot/stubs/AOTStubsArrayCallbacks.cpp  | 6 ++++++
+ Source/JavaScriptCore/aot/stubs/AOTStubsArrayPush.cpp       | 2 +-
+ Source/JavaScriptCore/aot/stubs/AOTStubsCollections.cpp     | 2 +-
+ Source/JavaScriptCore/aot/stubs/AOTStubsConstants.cpp       | 4 ++--
+ .../aot/stubs/AOTStubsCoroutineResumption.cpp               | 2 +-
+ Source/JavaScriptCore/aot/stubs/AOTStubsObjectCopy.cpp      | 6 +++---
+ Source/JavaScriptCore/aot/stubs/AOTStubsValues.cpp          | 4 ++--
+ 8 files changed, 18 insertions(+), 12 deletions(-)
+
+diff --git a/Source/JavaScriptCore/aot/stubs/AOTStubAssembler.cpp b/Source/JavaScriptCore/aot/stubs/AOTStubAssembler.cpp
+index 4d4a9924df..b2c1d22186 100644
+--- a/Source/JavaScriptCore/aot/stubs/AOTStubAssembler.cpp
++++ b/Source/JavaScriptCore/aot/stubs/AOTStubAssembler.cpp
+@@ -241,7 +241,7 @@ bool StubAssembler::isUnclobberedOperand(GPRReg gpr) const
+ 
+ bool StubAssembler::isPreservedForCaller(GPRReg reg) const
+ {
+-    return isARM64() && m_key.callerFrame() == CallerFrame::Frameless && reg == faultCallerLinkGPR;
++    return !isX86_64() && m_key.callerFrame() == CallerFrame::Frameless && reg == faultCallerLinkGPR;
+ }
+ 
+ bool StubAssembler::canAllocate(StubRegister stubRegister) const
+@@ -796,7 +796,7 @@ void StubAssembler::returnToCaller()
+ {
+     RELEASE_ASSERT(m_savedRegisterStack.isEmpty());
+     checkHasNoBorrowedFPRs();
+-    RELEASE_ASSERT(!isARM64() || key().callerFrame() != CallerFrame::Frameless);
++    RELEASE_ASSERT(isX86_64() || key().callerFrame() != CallerFrame::Frameless);
+     if (m_stubBehindEveryReturn == valueIsTruthy()) {
+         const GPRReg value = signatureOf(valueIsTruthy()).operands[0].gpr();
+         linkToStub(branch64(Above, value, TrustedImm32(JSValue::ValueUndefined)), largeValueIsTruthy());
+diff --git a/Source/JavaScriptCore/aot/stubs/AOTStubsArrayCallbacks.cpp b/Source/JavaScriptCore/aot/stubs/AOTStubsArrayCallbacks.cpp
+index 799d4393a5..67ff034ea0 100644
+--- a/Source/JavaScriptCore/aot/stubs/AOTStubsArrayCallbacks.cpp
++++ b/Source/JavaScriptCore/aot/stubs/AOTStubsArrayCallbacks.cpp
+@@ -84,6 +84,12 @@ CallbackRegisters CallbackRegisters::allocate(StubAssembler& jit)
+     result.end = registers.word;
+     result.cursor = registers.scratch;
+     result.place = result.callback;
++#elif CPU(PPC64)
++    // The seventh argument register is the register of this. The cursor takes the last stub temporary.
++    result.distance = argumentGPR(4);
++    result.end = argumentGPR(5);
++    result.cursor = jit.allocateScratch(StubRegister::T15);
++    result.place = argumentGPR(7);
+ #else
+     result.distance = argumentGPR(4);
+     result.end = argumentGPR(5);
+diff --git a/Source/JavaScriptCore/aot/stubs/AOTStubsArrayPush.cpp b/Source/JavaScriptCore/aot/stubs/AOTStubsArrayPush.cpp
+index c15e081771..cfacfa691c 100644
+--- a/Source/JavaScriptCore/aot/stubs/AOTStubsArrayPush.cpp
++++ b/Source/JavaScriptCore/aot/stubs/AOTStubsArrayPush.cpp
+@@ -359,7 +359,7 @@ void generateAppendElements(StubAssembler& jit)
+     hasNoRoom.link(&jit);
+     growVectorFor(jit, { array, target, position, elements, kind, element }, newLength, slowPath);
+     jit.move(elements, target);
+-    if (isARM64())
++    if (!isX86_64())
+         jit.load32(lengthOfTarget, position);
+     jit.loadPtr(Address(source, JSObject::butterflyOffset()), elements);
+     jit.jump().linkTo(hasRoom, &jit);
+diff --git a/Source/JavaScriptCore/aot/stubs/AOTStubsCollections.cpp b/Source/JavaScriptCore/aot/stubs/AOTStubsCollections.cpp
+index 48e0690c51..155ff8f409 100644
+--- a/Source/JavaScriptCore/aot/stubs/AOTStubsCollections.cpp
++++ b/Source/JavaScriptCore/aot/stubs/AOTStubsCollections.cpp
+@@ -1180,7 +1180,7 @@ static void emitNextFrontEnd(StubAssembler& jit, CompactTableOwner kind, Entry r
+     const GPRReg storage = jit.allocateScratch(StubRegister::T9);
+     const GPRReg column = jit.allocateScratch(StubRegister::T11);
+     const GPRReg used = jit.allocateScratch(StubRegister::T12);
+-    const GPRReg word = jit.allocateScratch(isARM64() ? StubRegister::T13 : StubRegister::R0);
++    const GPRReg word = jit.allocateScratch(!isX86_64() ? StubRegister::T13 : StubRegister::R0);
+     RELEASE_ASSERT(noOverlap(owner, table, entry, results, storage, column, used, word));
+     const Address flags(storage, CompactTable::offsetOfKeysShift());
+     JumpList callsOperation;
+diff --git a/Source/JavaScriptCore/aot/stubs/AOTStubsConstants.cpp b/Source/JavaScriptCore/aot/stubs/AOTStubsConstants.cpp
+index d8dc26b97d..8a1af7907d 100644
+--- a/Source/JavaScriptCore/aot/stubs/AOTStubsConstants.cpp
++++ b/Source/JavaScriptCore/aot/stubs/AOTStubsConstants.cpp
+@@ -26,7 +26,7 @@ namespace JSC { namespace AOT {
+ static StubSignature signatureOfConstant()
+ {
+     StubSignature signature = StubSignature::withGPRResult({ });
+-    signature.immediate = isARM64() ? gprOf(stubImmediateRegister) : GPRInfo::returnValueGPR;
++    signature.immediate = !isX86_64() ? gprOf(stubImmediateRegister) : GPRInfo::returnValueGPR;
+     return signature;
+ }
+ 
+@@ -462,7 +462,7 @@ static void returnConstantInRegisterOfKey(StubAssembler& jit, CreatedConstant co
+ StubSignature signatureOfStoreStringConstant(StubKey key)
+ {
+     const GPRReg object = key.operandRegister().value_or(gprOf(firstStubOperandRegister));
+-    const GPRReg number = gprOf(isARM64() ? stubImmediateRegister : StubRegister::T12);
++    const GPRReg number = gprOf(!isX86_64() ? stubImmediateRegister : StubRegister::T12);
+     StubSignature signature = StubSignature::withoutResult({ object });
+     signature.immediate = number != object ? number : gprOf(StubRegister::T10);
+     return signature;
+diff --git a/Source/JavaScriptCore/aot/stubs/AOTStubsCoroutineResumption.cpp b/Source/JavaScriptCore/aot/stubs/AOTStubsCoroutineResumption.cpp
+index 10d9bf21c9..754d89bb1a 100644
+--- a/Source/JavaScriptCore/aot/stubs/AOTStubsCoroutineResumption.cpp
++++ b/Source/JavaScriptCore/aot/stubs/AOTStubsCoroutineResumption.cpp
+@@ -95,7 +95,7 @@ void generateStepGenerator(StubAssembler& jit)
+     const GPRReg status = jit.secondResult();
+     const GPRReg saved = jit.allocateScratch(leafStepFrameRegister);
+     const GPRReg scratch = jit.allocateScratch(StubRegister::T11);
+-    const GPRReg generatorOfLeafStep = isARM64() ? jit.allocateScratch(leafStepGeneratorRegister) : generator;
++    const GPRReg generatorOfLeafStep = !isX86_64() ? jit.allocateScratch(leafStepGeneratorRegister) : generator;
+     static_assert(static_cast<int32_t>(Generator::State::Running) < 0 && static_cast<int32_t>(Generator::State::Completed) < 0);
+     static_assert(static_cast<int32_t>(Generator::State::SuspendedAtStart) >= 0 && static_cast<int32_t>(Generator::State::SuspendedAtYield) >= 0);
+     RELEASE_ASSERT(noOverlap(generator, jit.operand(1), jit.operand(2), status, saved, scratch, instanceGPR));
+diff --git a/Source/JavaScriptCore/aot/stubs/AOTStubsObjectCopy.cpp b/Source/JavaScriptCore/aot/stubs/AOTStubsObjectCopy.cpp
+index 46f5591e39..212cdfeee5 100644
+--- a/Source/JavaScriptCore/aot/stubs/AOTStubsObjectCopy.cpp
++++ b/Source/JavaScriptCore/aot/stubs/AOTStubsObjectCopy.cpp
+@@ -76,7 +76,7 @@ static void generateFrontEndOfObjectCopy(StubAssembler& jit, ObjectIsCopiedBy co
+     const GPRReg word = jit.allocateScratch(StubRegister::T9);
+     const GPRReg size = jit.allocateScratch(StubRegister::T11);
+     const GPRReg structure = jit.allocateScratch(StubRegister::T12);
+-    const GPRReg secondScratchOfChunk = isARM64() ? jit.allocateScratch(StubRegister::T10) : InvalidGPRReg;
++    const GPRReg secondScratchOfChunk = !isX86_64() ? jit.allocateScratch(StubRegister::T10) : InvalidGPRReg;
+     const GPRReg allocator = structure;
+     const GPRReg header = excludedRun;
+     const GPRReg shapeWord = count;
+@@ -888,7 +888,7 @@ PreludeExit emitCopyDataPropertiesPrelude(StubAssembler& jit)
+         jit.load32(Address(immediate, OBJECT_OFFSETOF(MappedCopy, structureOfSource)), immediate);
+         keepsNoCopyOfSource.append(jit.branch32(CCallHelpers::NotEqual, immediate, Address(source, JSCell::structureIDOffset())));
+         Vector<GPRReg, 6> savedForMoves;
+-        for (GPRReg written : { word, orderWord, structure, count, excludedKeys, isARM64() ? gprOf(StubRegister::T10) : InvalidGPRReg }) {
++        for (GPRReg written : { word, orderWord, structure, count, excludedKeys, !isX86_64() ? gprOf(StubRegister::T10) : InvalidGPRReg }) {
+             if (written != immediate && written != InvalidGPRReg)
+                 savedForMoves.append(written);
+         }
+@@ -1002,7 +1002,7 @@ void generateCopyObjectAndDefineFrontEnd(StubAssembler& jit)
+     const GPRReg record = jit.allocateScratch(StubRegister::T9);
+     const GPRReg size = jit.allocateScratch(StubRegister::T11);
+     const GPRReg scratch = jit.allocateScratch(StubRegister::T12);
+-    const GPRReg secondScratchOfChunk = isARM64() ? jit.allocateScratch(StubRegister::T10) : InvalidGPRReg;
++    const GPRReg secondScratchOfChunk = !isX86_64() ? jit.allocateScratch(StubRegister::T10) : InvalidGPRReg;
+     const GPRReg butterfly = firstName;
+     RELEASE_ASSERT(noOverlap(source, firstName, count, list, copy, record, size, scratch, instanceGPR));
+     RELEASE_ASSERT(secondScratchOfChunk == InvalidGPRReg || noOverlap(secondScratchOfChunk, source, firstName, count, list, copy, record, size, scratch, instanceGPR));
+diff --git a/Source/JavaScriptCore/aot/stubs/AOTStubsValues.cpp b/Source/JavaScriptCore/aot/stubs/AOTStubsValues.cpp
+index 05c8392e46..e8e1221bae 100644
+--- a/Source/JavaScriptCore/aot/stubs/AOTStubsValues.cpp
++++ b/Source/JavaScriptCore/aot/stubs/AOTStubsValues.cpp
+@@ -887,9 +887,9 @@ StubSignature signatureOfToStringFrontEnd(StubKey)
+ static void emitFrontEndThatMakesText(StubAssembler& jit, Entry rawOperation)
+ {
+     const GPRReg value = jit.operand(0);
+-    const GPRReg first = jit.allocateScratch(isARM64() ? StubRegister::T11 : StubRegister::R0);
++    const GPRReg first = jit.allocateScratch(!isX86_64() ? StubRegister::T11 : StubRegister::R0);
+     const GPRReg second = jit.allocateScratch(StubRegister::T10);
+-    const GPRReg high = jit.allocateScratch(isARM64() ? StubRegister::T9 : StubRegister::A2);
++    const GPRReg high = jit.allocateScratch(!isX86_64() ? StubRegister::T9 : StubRegister::A2);
+     static_assert(sizeof(NumericStrings::StringWithJSString) == 2 * sizeof(void*) && sizeof(NumericStrings::CacheEntryWithJSString<int>) == 3 * sizeof(void*));
+ #if CPU(X86_64)
+     static_assert(gprOf(StubRegister::R0) == X86Registers::eax && gprOf(StubRegister::A2) == X86Registers::edx, "mul writes its product to rdx:rax");
+-- 
+2.56.1
+

@@ -1,0 +1,25 @@
+From 3967a22f0cc586abac0c7d3ce65108102b10378f Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Trung=20L=C3=AA?= <8@tle.id.au>
+Date: Mon, 21 Dec 2026 06:37:49 +1100
+Subject: [PATCH 15/29] PPC64: the range register of the literal match stub
+
+---
+ Source/JavaScriptCore/aot/stubs/AOTStubsRegExpLiterals.cpp | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/Source/JavaScriptCore/aot/stubs/AOTStubsRegExpLiterals.cpp b/Source/JavaScriptCore/aot/stubs/AOTStubsRegExpLiterals.cpp
+index b5a46b47bf..d1bc0aa4a4 100644
+--- a/Source/JavaScriptCore/aot/stubs/AOTStubsRegExpLiterals.cpp
++++ b/Source/JavaScriptCore/aot/stubs/AOTStubsRegExpLiterals.cpp
+@@ -277,7 +277,7 @@ void generateRegExpMatchLiteral(StubAssembler& jit)
+     const GPRReg impl = jit.allocateScratch(StubRegister::T10);
+     const GPRReg characters = jit.allocateScratch(StubRegister::A0);
+     const GPRReg subjectLength = jit.allocateScratch(StubRegister::T11);
+-#if CPU(ARM64)
++#if CPU(ARM64) || CPU(PPC64)
+     const GPRReg range = jit.allocateScratch(StubRegister::T12);
+ #else
+     const GPRReg range = jit.result();
+-- 
+2.56.1
+

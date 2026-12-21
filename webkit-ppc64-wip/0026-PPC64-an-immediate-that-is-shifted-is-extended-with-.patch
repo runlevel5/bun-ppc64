@@ -1,0 +1,29 @@
+From 86630038b9ec2499e80b9e60fcdea7c7ebe1b1c0 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Trung=20L=C3=AA?= <8@tle.id.au>
+Date: Mon, 21 Dec 2026 12:38:30 +1100
+Subject: [PATCH 26/29] PPC64: an immediate that is shifted is extended with
+ its sign
+
+---
+ Source/JavaScriptCore/assembler/MacroAssemblerPPC64.h | 4 +++-
+ 1 file changed, 3 insertions(+), 1 deletion(-)
+
+diff --git a/Source/JavaScriptCore/assembler/MacroAssemblerPPC64.h b/Source/JavaScriptCore/assembler/MacroAssemblerPPC64.h
+index 368513b772..f9ddd6c75d 100644
+--- a/Source/JavaScriptCore/assembler/MacroAssemblerPPC64.h
++++ b/Source/JavaScriptCore/assembler/MacroAssemblerPPC64.h
+@@ -3788,8 +3788,10 @@ public:
+     // the count, as on ARM64/x86_64/RISCV64 (Yarr's character-class bit test).
+     void lshift64(TrustedImm32 imm, RegisterID shiftAmount, RegisterID dest)
+     {
+-        move(imm, dataTempRegister);
++        // The count first, in case it comes in dataTempRegister. The immediate is sign-extended to
++        // 64 bits, as ARM64 and x86-64 do it: move(TrustedImm32) would clear the upper word.
+         m_assembler.rldicl(memoryTempRegister, shiftAmount, 0, 58);   // count & 63
++        moveImmToScratch(int64_t(imm.m_value), dataTempRegister);
+         m_assembler.sld(dest, dataTempRegister, memoryTempRegister);
+     }
+     void lshift64(RegisterID shiftAmount, RegisterID dest) { lshift64(dest, shiftAmount, dest); }
+-- 
+2.56.1
+

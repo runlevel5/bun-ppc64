@@ -1,0 +1,215 @@
+From 3c5c7a20492e8487a582d8fb9a11ddec403629e3 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Trung=20L=C3=AA?= <8@tle.id.au>
+Date: Sun, 20 Dec 2026 22:59:23 +1100
+Subject: [PATCH 10/29] PPC64: every C function called from an AOT stub gets a
+ linkage area
+
+Host functions, custom accessors and calls through a word of memory go the
+way of operations, and a stub that would jump to a C function is refused.
+The poll at a stub entry takes the return address of its site in r11. The
+link register is read and written as itself where r0 stood for it. The
+record of an operation's frame stays on the stack under a sanitizer, and
+the walk to it ends at the base of the stack. No image is used on PPC64.
+---
+ .../aot/image/AOTImageLoading.cpp             |  4 ++++
+ .../aot/runtime/AOTOperationScope.h           |  9 +++++++--
+ .../aot/stubs/AOTSavedCodeAddresses.cpp       |  4 ++--
+ .../aot/stubs/AOTSavedCodeAddresses.h         |  3 ++-
+ .../aot/stubs/AOTStubAssembler.cpp            | 20 ++++++++++++++++++-
+ .../aot/stubs/AOTStubsCallHost.cpp            |  8 ++++++++
+ .../aot/stubs/AOTStubsCoroutineResumption.cpp |  4 +++-
+ .../aot/stubs/AOTStubsCoroutineSuspension.cpp |  4 ++++
+ 8 files changed, 49 insertions(+), 7 deletions(-)
+
+diff --git a/Source/JavaScriptCore/aot/image/AOTImageLoading.cpp b/Source/JavaScriptCore/aot/image/AOTImageLoading.cpp
+index 9da229f0f6..a59bb4d35d 100644
+--- a/Source/JavaScriptCore/aot/image/AOTImageLoading.cpp
++++ b/Source/JavaScriptCore/aot/image/AOTImageLoading.cpp
+@@ -726,6 +726,10 @@ Wire::ImageVerdict useImage(std::span<const uint8_t> bytes, std::optional<ImageF
+ 
+     if (!Options::useAOT())
+         return ImageVerdict::CompiledCodeDisabled;
++#if CPU(PPC64)
++    // Nothing compiles an image for PPC64 yet, and what would run one is not all there.
++    return ImageVerdict::CompiledCodeDisabled;
++#endif
+     static Lock lock;
+     Locker locker { lock };
+     if (const Image* image = Image::find(bytes)) {
+diff --git a/Source/JavaScriptCore/aot/runtime/AOTOperationScope.h b/Source/JavaScriptCore/aot/runtime/AOTOperationScope.h
+index 598d5bca71..a96d445bc1 100644
+--- a/Source/JavaScriptCore/aot/runtime/AOTOperationScope.h
++++ b/Source/JavaScriptCore/aot/runtime/AOTOperationScope.h
+@@ -39,12 +39,15 @@ namespace JSC { namespace AOT {
+ // its return address in its caller's linkage area. Compiled code calls with its frame pointer, bit 0 set, in the back
+ // chain of the linkage area it opens (StubAssembler::callCFunction()). The record is built here out of the two, in the
+ // frame of the function that asks, which outlives everything the function calls. Clang promises no tail call on PPC64
+-// (AOT_MUST_TAIL_CALL), so the function that asks may stand any number of C frames above the compiled code.
++// where one is asked for (AOT_MUST_TAIL_CALL), so the function that asks may stand any number of C frames above the
++// compiled code. The size of the record is hidden from the compiler: a sanitizer moves an allocation of known size
++// off the stack.
+ ALWAYS_INLINE void fillFrameRecordOfOperation(JSC::CallerFrameAndPC* record, void* frameOfOperation, void* returnAddressOfOperation)
+ {
+     void** frame = static_cast<void**>(frameOfOperation);
+     for (bool calledByCompiledCode = true;; calledByCompiledCode = false) {
+         void** caller = static_cast<void**>(*frame);
++        RELEASE_ASSERT(caller);
+         uintptr_t word = std::bit_cast<uintptr_t>(*caller);
+         if (word & 1) {
+             record->callerFrame = std::bit_cast<JSC::CallFrame*>(word - 1);
+@@ -57,7 +60,9 @@ ALWAYS_INLINE void fillFrameRecordOfOperation(JSC::CallerFrameAndPC* record, voi
+ 
+ #define AOT_FRAME_RECORD_OF_THIS_FUNCTION() \
+     ({ \
+-        auto* aotFrameRecord = static_cast<JSC::CallerFrameAndPC*>(__builtin_alloca(sizeof(JSC::CallerFrameAndPC))); \
++        size_t aotFrameRecordSize = sizeof(JSC::CallerFrameAndPC); \
++        asm volatile("" : "+r"(aotFrameRecordSize)); \
++        auto* aotFrameRecord = static_cast<JSC::CallerFrameAndPC*>(__builtin_alloca(aotFrameRecordSize)); \
+         JSC::AOT::fillFrameRecordOfOperation(aotFrameRecord, __builtin_frame_address(0), __builtin_return_address(0)); \
+         aotFrameRecord; \
+     })
+diff --git a/Source/JavaScriptCore/aot/stubs/AOTSavedCodeAddresses.cpp b/Source/JavaScriptCore/aot/stubs/AOTSavedCodeAddresses.cpp
+index 20d000e8b6..8f9781e076 100644
+--- a/Source/JavaScriptCore/aot/stubs/AOTSavedCodeAddresses.cpp
++++ b/Source/JavaScriptCore/aot/stubs/AOTSavedCodeAddresses.cpp
+@@ -202,8 +202,8 @@ void emitPopFrameRecordAndReturnToOldLinkRegister(CCallHelpers& jit)
+ static void emitPopPairAndReturnToOldLinkRegister(CCallHelpers& jit, std::optional<GPRReg> first)
+ {
+     constexpr GPRReg sp = CCallHelpers::stackPointerRegister;
+-    jit.m_assembler.mflr(CCallHelpers::memoryTempRegister);
+-    jit.m_assembler.mtctr(CCallHelpers::memoryTempRegister);
++    jit.m_assembler.mflr(PPC64Registers::r0);
++    jit.m_assembler.mtctr(PPC64Registers::r0);
+     jit.m_assembler.ld(PPC64Registers::r0, 8, sp);
+     if (first)
+         jit.m_assembler.ld(*first, 0, sp);
+diff --git a/Source/JavaScriptCore/aot/stubs/AOTSavedCodeAddresses.h b/Source/JavaScriptCore/aot/stubs/AOTSavedCodeAddresses.h
+index f701c5be04..693ef613ae 100644
+--- a/Source/JavaScriptCore/aot/stubs/AOTSavedCodeAddresses.h
++++ b/Source/JavaScriptCore/aot/stubs/AOTSavedCodeAddresses.h
+@@ -91,7 +91,8 @@ inline void emitPushLinkRegister(CCallHelpers& jit)
+ {
+     jit.m_assembler.mflr(PPC64Registers::r0);
+     jit.m_assembler.std(PPC64Registers::r0, -8, CCallHelpers::stackPointerRegister);
+-    jit.m_assembler.addi(CCallHelpers::stackPointerRegister, CCallHelpers::stackPointerRegister, -16);
++    jit.m_assembler.addi(PPC64Registers::r0, PPC64Registers::r0, 0); // li r0, 0
++    jit.m_assembler.stdu(PPC64Registers::r0, -16, CCallHelpers::stackPointerRegister);
+ }
+ inline void emitPopLinkRegister(CCallHelpers& jit)
+ {
+diff --git a/Source/JavaScriptCore/aot/stubs/AOTStubAssembler.cpp b/Source/JavaScriptCore/aot/stubs/AOTStubAssembler.cpp
+index c091e4ba0c..4d4a9924df 100644
+--- a/Source/JavaScriptCore/aot/stubs/AOTStubAssembler.cpp
++++ b/Source/JavaScriptCore/aot/stubs/AOTStubAssembler.cpp
+@@ -499,7 +499,7 @@ CCallHelpers::Call StubAssembler::call(GPRReg target, PtrTag tag)
+ {
+     recordCallee(tag);
+ #if CPU(PPC64)
+-    if (tag == OperationPtrTag)
++    if (isCFunctionCallTag(tag))
+         return callCFunction(target);
+ #endif
+     return CCallHelpers::call(target, tag);
+@@ -540,6 +540,12 @@ CCallHelpers::Call StubAssembler::call(Address target, PtrTag tag)
+ #if CPU(X86_64)
+     CCallHelpers::call(target, tag);
+     return Call(m_assembler.label(), Call::None);
++#elif CPU(PPC64)
++    if (isCFunctionCallTag(tag)) {
++        loadPtr(target, dataTempRegister);
++        return callCFunction(dataTempRegister);
++    }
++    return CCallHelpers::call(target, tag);
+ #else
+     return CCallHelpers::call(target, tag);
+ #endif
+@@ -547,6 +553,11 @@ CCallHelpers::Call StubAssembler::call(Address target, PtrTag tag)
+ 
+ void StubAssembler::farJump(GPRReg target, PtrTag tag)
+ {
++#if CPU(PPC64)
++    // A C function needs a linkage area under it (callCFunction()): it is called, never jumped to.
++    if (isCFunctionCallTag(tag))
++        crashWhileGenerating("it jumps to a C function"_s);
++#endif
+     recordFarJump(tag);
+     CCallHelpers::farJump(target, tag);
+ }
+@@ -762,8 +773,12 @@ void StubAssembler::loadCallerReturnAddress(unsigned bytesPushed, GPRReg result)
+     loadPtr(Address(stackPointerRegister, bytesPushed), result);
+ #else
+     UNUSED_PARAM(bytesPushed);
++#if CPU(PPC64)
++    m_assembler.mflr(result);
++#else
+     move(linkRegister, result);
+ #endif
++#endif
+ }
+ 
+ void StubAssembler::jumpToResumeAddress(GPRReg asStored, GPRReg savedFrame)
+@@ -986,6 +1001,9 @@ void StubAssembler::pollAtStubEntry(StubKey poll, StubReference::Kind kind)
+ {
+ #if CPU(ARM64)
+     move(linkRegister, ARM64Registers::x16);
++#elif CPU(PPC64)
++    // The poll takes the return address of its site in r11.
++    m_assembler.mflr(dataTempRegister);
+ #endif
+     emitStubCall(poll, kind);
+ #if CPU(X86_64)
+diff --git a/Source/JavaScriptCore/aot/stubs/AOTStubsCallHost.cpp b/Source/JavaScriptCore/aot/stubs/AOTStubsCallHost.cpp
+index dc2731adb5..959372ddca 100644
+--- a/Source/JavaScriptCore/aot/stubs/AOTStubsCallHost.cpp
++++ b/Source/JavaScriptCore/aot/stubs/AOTStubsCallHost.cpp
+@@ -81,7 +81,15 @@ void generateCallDirectFunction(StubAssembler& jit)
+     jit.loadPtr(Address(instanceGPR, AOT_INSTANCE_OFFSET(builtinBindings.directFunctions)), function);
+     jit.loadPtr(CCallHelpers::BaseIndex(function, jit.immediate(), CCallHelpers::TimesOne), function);
+     if (form == DirectFunctionCall::Leaf || form == DirectFunctionCall::LeafReturningNumber) {
++#if CPU(PPC64)
++        // A C function is called, never jumped to (StubAssembler::callCFunction()).
++        emitPushLinkRegister(jit);
++        jit.call(function, HostFunctionPtrTag);
++        emitPopLinkRegister(jit);
++        jit.ret();
++#else
+         jit.farJump(function, HostFunctionPtrTag);
++#endif
+         return;
+     }
+ 
+diff --git a/Source/JavaScriptCore/aot/stubs/AOTStubsCoroutineResumption.cpp b/Source/JavaScriptCore/aot/stubs/AOTStubsCoroutineResumption.cpp
+index 1c34c58950..4623c12a0b 100644
+--- a/Source/JavaScriptCore/aot/stubs/AOTStubsCoroutineResumption.cpp
++++ b/Source/JavaScriptCore/aot/stubs/AOTStubsCoroutineResumption.cpp
+@@ -719,8 +719,10 @@ static void emitContinueAtSite(StubAssembler& jit, const RestoredFrame& frame)
+     jit.store64(value, Address(instanceGPR, AOT_INSTANCE_OFFSET(runtime.exceptions.thrownValue)));
+ #if CPU(X86_64)
+     jit.push(resumeAddress);
+-#elif CPU(ARM64) || CPU(PPC64)
++#elif CPU(ARM64)
+     jit.move(resumeAddress, CCallHelpers::linkRegister);
++#elif CPU(PPC64)
++    jit.m_assembler.mtlr(resumeAddress);
+ #endif
+     jit.jumpToStub(handleException(false));
+ }
+diff --git a/Source/JavaScriptCore/aot/stubs/AOTStubsCoroutineSuspension.cpp b/Source/JavaScriptCore/aot/stubs/AOTStubsCoroutineSuspension.cpp
+index 3b306a7876..dfc9c9cb94 100644
+--- a/Source/JavaScriptCore/aot/stubs/AOTStubsCoroutineSuspension.cpp
++++ b/Source/JavaScriptCore/aot/stubs/AOTStubsCoroutineSuspension.cpp
+@@ -375,7 +375,11 @@ static void emitLeaveFunctionOfJob(StubAssembler& jit, GPRReg siteWord, GPRReg s
+ #else
+     Jump isNotJob = emitBranchOnReturnAddressOfFrameRecord(jit, CCallHelpers::NotEqual, fp, loopOfJobs, scratch);
+     jit.emitFunctionEpilogue();
++#if CPU(PPC64)
++    jit.ret();
++#else
+     jit.farJump(CCallHelpers::linkRegister, JSEntryPtrTag);
++#endif
+ #endif
+     fewJobsWait.link(&jit);
+     isNotJob.link(&jit);
+-- 
+2.56.1
+

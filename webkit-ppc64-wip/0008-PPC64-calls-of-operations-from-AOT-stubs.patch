@@ -1,0 +1,494 @@
+From 01ba133e1835191b29cf6d3452cf36229dc8370b Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Trung=20L=C3=AA?= <8@tle.id.au>
+Date: Sun, 20 Dec 2026 16:49:51 +1100
+Subject: [PATCH 08/29] PPC64: calls of operations from AOT stubs
+
+A C function under ELFv2 writes the linkage area at its caller's stack
+pointer and keeps no frame record that names its caller. A stub opens that
+area for each call and leaves its frame pointer, bit 0 set, in the back
+chain; an operation builds the record of its frame out of it. Tail calls of
+operations become calls. The link register goes through r0 in prologues and
+epilogues, which leaves r11 and r12 to compiled code. The stub temporaries
+in r24-r30 count as lost over an operation, whose entry may be a front end.
+
+useAOT without an image sets up the heap of compiled code, as the tests of
+the run time ask.
+---
+ .../aot/runtime/AOTOperationScope.h           |  27 ++++
+ .../aot/stubs/AOTSavedCodeAddresses.cpp       |  24 ++++
+ .../aot/stubs/AOTSavedCodeAddresses.h         |  16 +++
+ .../aot/stubs/AOTStubAssembler.cpp            |  38 ++++++
+ .../aot/stubs/AOTStubAssembler.h              |  11 +-
+ .../aot/stubs/AOTStubAssemblerCalls.cpp       |   6 +-
+ .../stubs/AOTStubAssemblerOperationCalls.cpp  | 127 +++++++++++++++++-
+ .../aot/stubs/AOTStubRegisters.h              |   5 +
+ Source/JavaScriptCore/jit/AssemblyHelpers.h   |  21 +--
+ Source/JavaScriptCore/runtime/Options.cpp     |   7 +-
+ 10 files changed, 260 insertions(+), 22 deletions(-)
+
+diff --git a/Source/JavaScriptCore/aot/runtime/AOTOperationScope.h b/Source/JavaScriptCore/aot/runtime/AOTOperationScope.h
+index 4a7be4886e..598d5bca71 100644
+--- a/Source/JavaScriptCore/aot/runtime/AOTOperationScope.h
++++ b/Source/JavaScriptCore/aot/runtime/AOTOperationScope.h
+@@ -34,6 +34,33 @@ namespace JSC { namespace AOT {
+         asm volatile("" : : : "rbp"); \
+         std::bit_cast<JSC::CallerFrameAndPC*>(static_cast<void**>(_AddressOfReturnAddress()) - 1); \
+     })
++#elif CPU(PPC64)
++// ELFv2 has no frame record: a frame begins with the address of its caller's (the back chain), and a function keeps
++// its return address in its caller's linkage area. Compiled code calls with its frame pointer, bit 0 set, in the back
++// chain of the linkage area it opens (StubAssembler::callCFunction()). The record is built here out of the two, in the
++// frame of the function that asks, which outlives everything the function calls. Clang promises no tail call on PPC64
++// (AOT_MUST_TAIL_CALL), so the function that asks may stand any number of C frames above the compiled code.
++ALWAYS_INLINE void fillFrameRecordOfOperation(JSC::CallerFrameAndPC* record, void* frameOfOperation, void* returnAddressOfOperation)
++{
++    void** frame = static_cast<void**>(frameOfOperation);
++    for (bool calledByCompiledCode = true;; calledByCompiledCode = false) {
++        void** caller = static_cast<void**>(*frame);
++        uintptr_t word = std::bit_cast<uintptr_t>(*caller);
++        if (word & 1) {
++            record->callerFrame = std::bit_cast<JSC::CallFrame*>(word - 1);
++            record->returnPC = calledByCompiledCode ? returnAddressOfOperation : caller[2];
++            return;
++        }
++        frame = caller;
++    }
++}
++
++#define AOT_FRAME_RECORD_OF_THIS_FUNCTION() \
++    ({ \
++        auto* aotFrameRecord = static_cast<JSC::CallerFrameAndPC*>(__builtin_alloca(sizeof(JSC::CallerFrameAndPC))); \
++        JSC::AOT::fillFrameRecordOfOperation(aotFrameRecord, __builtin_frame_address(0), __builtin_return_address(0)); \
++        aotFrameRecord; \
++    })
+ #else
+ #define AOT_FRAME_RECORD_OF_THIS_FUNCTION() std::bit_cast<JSC::CallerFrameAndPC*>(__builtin_frame_address(0))
+ #endif
+diff --git a/Source/JavaScriptCore/aot/stubs/AOTSavedCodeAddresses.cpp b/Source/JavaScriptCore/aot/stubs/AOTSavedCodeAddresses.cpp
+index 35305d70c6..20d000e8b6 100644
+--- a/Source/JavaScriptCore/aot/stubs/AOTSavedCodeAddresses.cpp
++++ b/Source/JavaScriptCore/aot/stubs/AOTSavedCodeAddresses.cpp
+@@ -193,6 +193,30 @@ void emitPopLinkRegisterAndReturnToOldOne(CCallHelpers& jit)
+     emitPopPairAndReturnToOldLinkRegister(jit, ARM64Registers::zr);
+ }
+ 
++void emitPopFrameRecordAndReturnToOldLinkRegister(CCallHelpers& jit)
++{
++    emitPopPairAndReturnToOldLinkRegister(jit, GPRInfo::callFrameRegister);
++}
++#elif CPU(PPC64)
++// Returns through the count register to where the link register points, with the popped word as the link register.
++static void emitPopPairAndReturnToOldLinkRegister(CCallHelpers& jit, std::optional<GPRReg> first)
++{
++    constexpr GPRReg sp = CCallHelpers::stackPointerRegister;
++    jit.m_assembler.mflr(CCallHelpers::memoryTempRegister);
++    jit.m_assembler.mtctr(CCallHelpers::memoryTempRegister);
++    jit.m_assembler.ld(PPC64Registers::r0, 8, sp);
++    if (first)
++        jit.m_assembler.ld(*first, 0, sp);
++    jit.m_assembler.addi(sp, sp, 16);
++    jit.m_assembler.mtlr(PPC64Registers::r0);
++    jit.m_assembler.bctr();
++}
++
++void emitPopLinkRegisterAndReturnToOldOne(CCallHelpers& jit)
++{
++    emitPopPairAndReturnToOldLinkRegister(jit, std::nullopt);
++}
++
+ void emitPopFrameRecordAndReturnToOldLinkRegister(CCallHelpers& jit)
+ {
+     emitPopPairAndReturnToOldLinkRegister(jit, GPRInfo::callFrameRegister);
+diff --git a/Source/JavaScriptCore/aot/stubs/AOTSavedCodeAddresses.h b/Source/JavaScriptCore/aot/stubs/AOTSavedCodeAddresses.h
+index 890dd6e910..f701c5be04 100644
+--- a/Source/JavaScriptCore/aot/stubs/AOTSavedCodeAddresses.h
++++ b/Source/JavaScriptCore/aot/stubs/AOTSavedCodeAddresses.h
+@@ -85,6 +85,22 @@ inline void emitPushLinkRegister(CCallHelpers& jit) { jit.pushPair(ARM64Register
+ inline void emitPopLinkRegister(CCallHelpers& jit) { jit.popPair(ARM64Registers::zr, CCallHelpers::linkRegister); }
+ void emitPopLinkRegisterAndReturnToOldOne(CCallHelpers&);
+ void emitPopFrameRecordAndReturnToOldLinkRegister(CCallHelpers&);
++#elif CPU(PPC64)
++// The link register is no general register. It goes through r0, and lies in the upper word of a pair as on ARM64.
++inline void emitPushLinkRegister(CCallHelpers& jit)
++{
++    jit.m_assembler.mflr(PPC64Registers::r0);
++    jit.m_assembler.std(PPC64Registers::r0, -8, CCallHelpers::stackPointerRegister);
++    jit.m_assembler.addi(CCallHelpers::stackPointerRegister, CCallHelpers::stackPointerRegister, -16);
++}
++inline void emitPopLinkRegister(CCallHelpers& jit)
++{
++    jit.m_assembler.ld(PPC64Registers::r0, 8, CCallHelpers::stackPointerRegister);
++    jit.m_assembler.addi(CCallHelpers::stackPointerRegister, CCallHelpers::stackPointerRegister, 16);
++    jit.m_assembler.mtlr(PPC64Registers::r0);
++}
++void emitPopLinkRegisterAndReturnToOldOne(CCallHelpers&);
++void emitPopFrameRecordAndReturnToOldLinkRegister(CCallHelpers&);
+ #endif
+ 
+ } } // namespace JSC::AOT
+diff --git a/Source/JavaScriptCore/aot/stubs/AOTStubAssembler.cpp b/Source/JavaScriptCore/aot/stubs/AOTStubAssembler.cpp
+index d1f4139d47..4c28e91823 100644
+--- a/Source/JavaScriptCore/aot/stubs/AOTStubAssembler.cpp
++++ b/Source/JavaScriptCore/aot/stubs/AOTStubAssembler.cpp
+@@ -498,9 +498,42 @@ void StubAssembler::align()
+ CCallHelpers::Call StubAssembler::call(GPRReg target, PtrTag tag)
+ {
+     recordCallee(tag);
++#if CPU(PPC64)
++    if (tag == OperationPtrTag)
++        return callCFunction(target);
++#endif
+     return CCallHelpers::call(target, tag);
+ }
+ 
++#if CPU(PPC64)
++// ELFv2: a C function writes the 32 bytes at its caller's stack pointer (the linkage area) and keeps no frame record
++// that names its caller. So the call opens a linkage area whose first word, the back chain, is the frame pointer of
++// the compiled code with bit 0 set. An operation finds the frame that called it there (AOT_FRAME_RECORD_OF_THIS_FUNCTION()),
++// through any number of C frames, since clang promises no tail call on PPC64. The word at 24 keeps the TOC, and r12
++// is the callee's address, from which its global entry point takes its own TOC.
++CCallHelpers::Call StubAssembler::callCFunction(GPRReg target)
++{
++    constexpr GPRReg scratch = PPC64Registers::r0;
++    constexpr GPRReg toc = PPC64Registers::r2;
++    constexpr int16_t linkageAreaSize = 32;
++    constexpr int16_t tocSaveOffset = 24;
++    RELEASE_ASSERT(noOverlap(target, scratch, toc));
++    m_assembler.ori(scratch, GPRInfo::callFrameRegister, 1);
++    m_assembler.stdu(scratch, -linkageAreaSize, stackPointerRegister);
++    m_assembler.std(toc, tocSaveOffset, stackPointerRegister);
++    if (target != memoryTempRegister)
++        m_assembler.mr(memoryTempRegister, target);
++    m_assembler.mtctr(memoryTempRegister);
++    m_assembler.bctrl();
++    m_returnAddressOfLastCFunction = label();
++    Call result(m_assembler.labelIgnoringWatchpoints(), Call::None);
++    m_assembler.ld(toc, tocSaveOffset, stackPointerRegister);
++    m_assembler.addi(stackPointerRegister, stackPointerRegister, linkageAreaSize);
++    m_endOfLastCallOfCFunction = label();
++    return result;
++}
++#endif
++
+ CCallHelpers::Call StubAssembler::call(Address target, PtrTag tag)
+ {
+     recordCallee(tag);
+@@ -713,6 +746,11 @@ CCallHelpers::Label StubAssembler::bindReturnLabel(StubFrameKind kind)
+ {
+     RELEASE_ASSERT(kind != StubFrameKind::Plain);
+     Label location = label();
++#if CPU(PPC64)
++    // Behind the call of a C function lie the instructions that close its linkage area: it returns in front of them.
++    if (m_endOfLastCallOfCFunction.isSet() && m_endOfLastCallOfCFunction == location)
++        location = m_returnAddressOfLastCFunction;
++#endif
+     m_boundReturnLabels.append({ location, kind });
+     m_recording.returnLabels.append(kind);
+     return location;
+diff --git a/Source/JavaScriptCore/aot/stubs/AOTStubAssembler.h b/Source/JavaScriptCore/aot/stubs/AOTStubAssembler.h
+index 625c25eac0..3fed04a03f 100644
+--- a/Source/JavaScriptCore/aot/stubs/AOTStubAssembler.h
++++ b/Source/JavaScriptCore/aot/stubs/AOTStubAssembler.h
+@@ -255,6 +255,9 @@ public:
+     void addOutOfLinePart(Function<void(StubAssembler&)>&& part) { m_outOfLineParts.append(WTF::move(part)); }
+ 
+     Call call(GPRReg, PtrTag);
++#if CPU(PPC64)
++    Call callCFunction(GPRReg);
++#endif
+     Call call(Address, PtrTag);
+     void farJump(GPRReg, PtrTag);
+     void farJump(Address, PtrTag);
+@@ -367,6 +370,10 @@ private:
+ 
+     Vector<BoundEntry> m_boundEntries;
+     Vector<BoundReturnLabel> m_boundReturnLabels;
++#if CPU(PPC64)
++    Label m_returnAddressOfLastCFunction;
++    Label m_endOfLastCallOfCFunction;
++#endif
+     HashMap<uint64_t, Label> m_entryLabels;
+     Label m_headOfBody;
+     Vector<StubKey, 2> m_entriesBehindTheirHeads;
+@@ -460,7 +467,7 @@ void StubAssembler::preservingCallerSavedRegisters(bool hasResult, const Registe
+ template<typename Functor>
+ void StubAssembler::preservingRegistersClobberedBy(StubCallee callee, bool hasResult, const RegisterSet& lostAnyway, const Functor& functor)
+ {
+-#if CPU(ARM64)
++#if CPU(ARM64) || CPU(PPC64)
+     constexpr unsigned bytesPushed = 2 * sizeof(CPURegister);
+     emitPushLinkRegister(*this);
+ #else
+@@ -471,7 +478,7 @@ void StubAssembler::preservingRegistersClobberedBy(StubCallee callee, bool hasRe
+         functor(area.bytes + bytesPushed);
+     });
+     loadSavedRegisters(area);
+-#if CPU(ARM64)
++#if CPU(ARM64) || CPU(PPC64)
+     emitPopLinkRegister(*this);
+ #endif
+ }
+diff --git a/Source/JavaScriptCore/aot/stubs/AOTStubAssemblerCalls.cpp b/Source/JavaScriptCore/aot/stubs/AOTStubAssemblerCalls.cpp
+index c7f3cceaca..4586582b29 100644
+--- a/Source/JavaScriptCore/aot/stubs/AOTStubAssemblerCalls.cpp
++++ b/Source/JavaScriptCore/aot/stubs/AOTStubAssemblerCalls.cpp
+@@ -37,7 +37,11 @@ void StubAssembler::callLeaf(Entry entry, unsigned bytesPushed)
+     if (padding)
+         addPtr(TrustedImm32(padding), stackPointerRegister);
+ #elif CPU(PPC64)
+-    AOT_NOT_YET_ON_PPC64();
++    RELEASE_ASSERT(!(bytesPushed % stackAlignmentBytes()));
++    emitPushLinkRegister(*this);
++    loadEntry(entry, leafFunctionGPR);
++    callCFunction(leafFunctionGPR);
++    emitPopLinkRegister(*this);
+ #else
+     RELEASE_ASSERT(!(bytesPushed % stackAlignmentBytes()));
+     emitPushLinkRegister(*this);
+diff --git a/Source/JavaScriptCore/aot/stubs/AOTStubAssemblerOperationCalls.cpp b/Source/JavaScriptCore/aot/stubs/AOTStubAssemblerOperationCalls.cpp
+index 466ef17c69..87ff640eee 100644
+--- a/Source/JavaScriptCore/aot/stubs/AOTStubAssemblerOperationCalls.cpp
++++ b/Source/JavaScriptCore/aot/stubs/AOTStubAssemblerOperationCalls.cpp
+@@ -221,7 +221,7 @@ void StubAssembler::emitOperationCallSavingNothing(const CalledOperation& operat
+     const bool callerIsStub = key().callerFrame() == CallerFrame::StubFrame;
+     const OperationToCall function = setUpOperationCall(operation, operationCall);
+     if (callerIsStub) {
+-#if CPU(ARM64)
++#if CPU(ARM64) || CPU(PPC64)
+         emitPushLinkRegister(*this);
+ #else
+         subPtr(TrustedImm32(sizeof(CPURegister)), stackPointerRegister);
+@@ -233,7 +233,7 @@ void StubAssembler::emitOperationCallSavingNothing(const CalledOperation& operat
+     if (!callerIsStub)
+         bindReturnLabel(StubFrameKind::ReturnsAfterOperation);
+     if (callerIsStub) {
+-#if CPU(ARM64)
++#if CPU(ARM64) || CPU(PPC64)
+         emitPopLinkRegister(*this);
+ #else
+         addPtr(TrustedImm32(sizeof(CPURegister)), stackPointerRegister);
+@@ -444,19 +444,126 @@ void StubAssembler::emitOperationCallSavingRegisters(const CalledOperation& oper
+ #else
+ void StubAssembler::emitFramelessCallerEpilogueAndReturn()
+ {
+-#if CPU(PPC64)
+-    AOT_NOT_YET_ON_PPC64();
+-#else
+     RELEASE_ASSERT(key().callerFrame() == CallerFrame::Frameless && m_savedRegisterStack.isEmpty());
+     checkHasNoBorrowedFPRs();
+     emitPopFrameRecordAndReturnToOldLinkRegister(*this);
+-#endif
+ }
+ 
+ void StubAssembler::emitOperationCallSavingRegisters(const CalledOperation& operation, const OperationCall& operationCall, const ScopedLambda<void()>& beforeReturn)
+ {
+ #if CPU(PPC64)
+-    AOT_NOT_YET_ON_PPC64();
++    // A C function keeps r14-r31 and f14-f31, as ELFv2 has it. But the entry of an operation may be a front end, which
++    // is a stub and loses the stub temporaries in r24-r30. So the eight argument registers, those seven and f0-f13 are
++    // saved. r0, r11 and r12 hold nothing over a call.
++    RELEASE_ASSERT(key().callerFrame() != CallerFrame::Frameless);
++    constexpr GPRReg sp = stackPointerRegister;
++    constexpr GPRReg scratch = dataTempRegister;
++    static constexpr GPRReg saved[] = {
++        PPC64Registers::r3, PPC64Registers::r4, PPC64Registers::r5, PPC64Registers::r6, PPC64Registers::r7, PPC64Registers::r8, PPC64Registers::r9, PPC64Registers::r10,
++        PPC64Registers::r24, PPC64Registers::r25, PPC64Registers::r26, PPC64Registers::r27, PPC64Registers::r28, PPC64Registers::r29, PPC64Registers::r30
++    };
++    constexpr unsigned numberOfGPRs = std::size(saved);
++    constexpr unsigned numberOfVolatileFPRs = 14;
++    static_assert(numberOfGPRs == 8 + unsavedCalleeSaveGPRs.size());
++    static_assert(GPRInfo::returnValueGPR == PPC64Registers::r3 && operationArgumentGPR(1) == PPC64Registers::r4);
++    const bool returnsValue = operationCall.returns == OperationCall::Returns::Value;
++    const bool returnsDouble = operationCall.returns == OperationCall::Returns::Double;
++    const std::optional<GPRReg> valueDestination = operationCall.valueDestination;
++    const bool valueStaysInRegister = returnsValue && !valueDestination;
++    const unsigned numberOfFPRs = operationCall.saves == OperationCall::Saves::CallerSavedGPRs ? 0 : numberOfVolatileFPRs;
++    auto gpr = [](unsigned i) { return saved[i]; };
++    auto fpr = [](unsigned i) { return static_cast<FPRReg>(PPC64Registers::f0 + i); };
++    const RegisterSet unsavedFPRs = operationCall.saves == OperationCall::Saves::CallerSavedGPRsAndFewFPRs ? floatingPointRegistersLostToAccessors(StubCallee::Operation) : RegisterSet();
++    auto savesFPR = [&](unsigned i) { return i < numberOfFPRs && !unsavedFPRs.contains(fpr(i), IgnoreVectors); };
++    std::array<unsigned, numberOfVolatileFPRs> slotOfFPR { };
++    unsigned numberOfSlots = numberOfGPRs;
++    for (unsigned i = 0; i < numberOfFPRs; ++i) {
++        if (savesFPR(i))
++            slotOfFPR[i] = numberOfSlots++;
++    }
++    numberOfSlots += numberOfSlots % 2;
++    const auto slotOfDestination = valueDestination ? std::ranges::find(saved, *valueDestination) - std::begin(saved) : std::ssize(saved);
++    const bool valueGoesThroughFrame = slotOfDestination != std::ssize(saved);
++
++    RegisterSet restored;
++    for (unsigned i = valueStaysInRegister; i < numberOfGPRs; ++i)
++        restored.add(gpr(i));
++    for (unsigned i = 0; i < numberOfFPRs; ++i) {
++        if (savesFPR(i) && (!returnsDouble || fpr(i) != FPRInfo::returnValueFPR))
++            restored.add(fpr(i), IgnoreVectors);
++    }
++
++    emitFunctionPrologue();
++    subPtr(TrustedImm32(numberOfSlots * 8), sp);
++    for (unsigned i = 0; i < numberOfGPRs; ++i)
++        store64(gpr(i), Address(sp, i * 8));
++    for (unsigned i = 0; i < numberOfFPRs; ++i) {
++        if (savesFPR(i))
++            storeDouble(fpr(i), Address(sp, slotOfFPR[i] * 8));
++    }
++    withSavedRegisters(restored, [&] {
++        if (operationCall.spilledArguments) {
++            move(TrustedImm32(operationCall.spilledArguments->countWord), operationArgumentGPR(1));
++            addPtr(TrustedImm32(8), sp, operationArgumentGPR(2));
++        }
++        const OperationToCall function = setUpOperationCall(operation, operationCall);
++        prepareCallOperation();
++        call(function, OperationPtrTag);
++        bindReturnLabel(StubFrameKind::ReturnsAfterOperation);
++    });
++    const bool testsException = operationCall.checksException;
++    const bool polls = operationCall.pollsBeforeReturning && key().callerFrame() != CallerFrame::StubFrame;
++    if (polls)
++        loadPtr(pollIsDueWord(), scratch);
++    if (testsException) {
++        const GPRReg exception = returnsValue ? GPRInfo::returnValueGPR2 : GPRInfo::returnValueGPR;
++        if (returnsDouble) {
++            loadPtr(Address(instanceGPR, AOT_INSTANCE_OFFSET(vm)), exception);
++            loadPtr(Address(exception, VM::exceptionOffset()), exception);
++        }
++        if (polls)
++            or64(exception, scratch);
++        else
++            move(exception, scratch);
++    }
++    if (valueDestination) {
++        recordClobber(*valueDestination);
++        if (valueGoesThroughFrame)
++            store64(GPRInfo::returnValueGPR, Address(sp, slotOfDestination * 8));
++        else
++            move(GPRInfo::returnValueGPR, *valueDestination);
++    }
++    for (unsigned i = valueStaysInRegister; i < numberOfGPRs; ++i)
++        load64(Address(sp, i * 8), gpr(i));
++    for (unsigned i = 0; i < numberOfFPRs; ++i) {
++        if (savesFPR(i) && (!returnsDouble || fpr(i) != FPRInfo::returnValueFPR))
++            loadDouble(Address(sp, slotOfFPR[i] * 8), fpr(i));
++    }
++    emitFunctionEpilogue();
++    Jump exceptionOrPoll;
++    if (testsException || polls)
++        exceptionOrPoll = branchTestPtr(NonZero, scratch);
++    Label afterPoll = label();
++    beforeReturn();
++    ret();
++    if (!exceptionOrPoll.isSet())
++        return;
++    exceptionOrPoll.link(this);
++    Jump hasNoException;
++    if (polls && testsException) {
++        loadPtr(Address(instanceGPR, AOT_INSTANCE_OFFSET(vm)), scratch);
++        hasNoException = branchTestPtr(Zero, Address(scratch, VM::exceptionOffset()));
++    }
++    if (testsException) {
++        if (key().callerFrame() == CallerFrame::StubFrame)
++            emitFunctionEpilogue();
++        jumpToStub(handleException(true));
++    }
++    if (!polls)
++        return;
++    if (hasNoException.isSet())
++        hasNoException.link(this);
++    pollBeforeReturningFromOperation(afterPoll);
+ #else
+     RELEASE_ASSERT(key().callerFrame() != CallerFrame::Frameless);
+     constexpr GPRReg sp = stackPointerRegister;
+@@ -574,10 +681,16 @@ void StubAssembler::emitOperationTailCall(const CalledOperation& operation, Oper
+         callOperationAndReturn(*entry, { .firstArgument = firstArgument, .checksException = false });
+         return;
+     }
++#if CPU(PPC64)
++    // A C function needs a linkage area under it, and finds its caller through that area. So there is no jumping
++    // to one out of compiled code: this calls it and returns what it returned.
++    emitOperationCallSavingNothing(operation, { .returns = OperationCall::Returns::Void, .firstArgument = firstArgument, .checksException = false }, [] { });
++#else
+     constexpr GPRReg function = gprOf(StubRegister::Operation);
+     loadFirstArgument(firstArgument);
+     loadCalledOperation(operation, function);
+     farJump(function, OperationPtrTag);
++#endif
+ }
+ 
+ } } // namespace JSC::AOT
+diff --git a/Source/JavaScriptCore/aot/stubs/AOTStubRegisters.h b/Source/JavaScriptCore/aot/stubs/AOTStubRegisters.h
+index 2807f99967..ad6623031b 100644
+--- a/Source/JavaScriptCore/aot/stubs/AOTStubRegisters.h
++++ b/Source/JavaScriptCore/aot/stubs/AOTStubRegisters.h
+@@ -64,7 +64,12 @@ static_assert(!(suspensionClobberedGPRs.size() % 2));
+ 
+ inline RegisterSet unsavedCalleeSaves() { return RegisterSet::fromIterable(unsavedCalleeSaveGPRs); }
+ inline RegisterSet calleeSavesClobberedAtSuspensions() { return RegisterSet::fromIterable(suspensionClobberedGPRs); }
++#if CPU(PPC64)
++// The entry of an operation may be a front end: a stub, which loses the stub temporaries although ELFv2 has a C function keep them.
++inline RegisterSet registersClobberedByOperations() { return RegisterSet::registersToSaveForCCall(RegisterSet::allScalarRegisters()).merge(unsavedCalleeSaves()); }
++#else
+ inline RegisterSet registersClobberedByOperations() { return RegisterSet::registersToSaveForCCall(RegisterSet::allScalarRegisters()); }
++#endif
+ inline RegisterSet registersClobberedByCompiledCalls() { return registersClobberedByOperations().merge(unsavedCalleeSaves()); }
+ 
+ inline RegisterSet registersClobberedByPreserveMostLeaves()
+diff --git a/Source/JavaScriptCore/jit/AssemblyHelpers.h b/Source/JavaScriptCore/jit/AssemblyHelpers.h
+index dd862fa116..f7eb4eb1d5 100644
+--- a/Source/JavaScriptCore/jit/AssemblyHelpers.h
++++ b/Source/JavaScriptCore/jit/AssemblyHelpers.h
+@@ -494,22 +494,23 @@ public:
+ 
+ #if CPU(PPC64)
+     // As on ARM64/RISCV64: [fp] = caller fp, [fp+8] = return pc. The return
+-    // address arrives in LR and is spilled through a scratch register.
++    // address arrives in LR and goes through r0, which holds nothing across
++    // instructions: r11 and r12 stay as they are, since ahead-of-time compiled
++    // code hands words to its stubs in them.
+     void emitFunctionPrologue()
+     {
+-        sub64(TrustedImm32(16), stackPointerRegister);
+-        store64(framePointerRegister, Address(stackPointerRegister));
+-        moveFromLR(dataTempRegister);
+-        store64(dataTempRegister, Address(stackPointerRegister, 8));
+-        move(stackPointerRegister, framePointerRegister);
++        m_assembler.mflr(PPC64Registers::r0);
++        m_assembler.stdu(framePointerRegister, -16, stackPointerRegister);
++        m_assembler.std(PPC64Registers::r0, 8, stackPointerRegister);
++        m_assembler.mr(framePointerRegister, stackPointerRegister);
+     }
+ 
+     void emitFunctionEpilogueWithEmptyFrame()
+     {
+-        load64(Address(stackPointerRegister, 8), dataTempRegister);
+-        moveToLR(dataTempRegister);
+-        load64(Address(stackPointerRegister), framePointerRegister);
+-        add64(TrustedImm32(16), stackPointerRegister);
++        m_assembler.ld(PPC64Registers::r0, 8, stackPointerRegister);
++        m_assembler.ld(framePointerRegister, 0, stackPointerRegister);
++        m_assembler.addi(stackPointerRegister, stackPointerRegister, 16);
++        m_assembler.mtlr(PPC64Registers::r0);
+     }
+ 
+     void emitFunctionEpilogue()
+diff --git a/Source/JavaScriptCore/runtime/Options.cpp b/Source/JavaScriptCore/runtime/Options.cpp
+index 8b32b46262..d287f40d2c 100644
+--- a/Source/JavaScriptCore/runtime/Options.cpp
++++ b/Source/JavaScriptCore/runtime/Options.cpp
+@@ -838,8 +838,11 @@ static void applyCompiledCodeDefaults()
+         Options::useAOT() = true;
+ #else
+     // PPC64 builds the run time of compiled code, but nothing compiles an image for it yet:
+-    // what runs one refuses with AOT_NOT_YET_ON_PPC64().
+-    Options::useAOT() = false;
++    // what runs one refuses with AOT_NOT_YET_ON_PPC64(). So an image turns nothing on. Asked for
++    // by name and without an image, useAOT sets up the heap of compiled code alone, which is
++    // what the tests of that run time do.
++    if (Options::aotImagePath())
++        Options::useAOT() = false;
+ #endif
+     if (!Options::runsCompiledImage())
+         return;
+-- 
+2.56.1
+
